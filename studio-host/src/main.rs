@@ -2,6 +2,7 @@
 mod bridge;
 mod desktop;
 mod native;
+mod notes;
 use bridge::Bridge;
 use cpui_desktop::{
     Acquired, Event as ShortcutEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem,
@@ -116,7 +117,12 @@ fn create(
         .with_new_window_req_handler(|_,_|NewWindowResponse::Deny)
         .with_asynchronous_custom_protocol("gk".into(),move|_,req,res|b.resource(id,req,res))
         .with_drag_drop_handler(move|event|{if let wry::DragDropEvent::Drop{paths,..}=event{b4.send(json!({"op":"drop","id":id,"paths":paths}));}false})
-        .with_ipc_handler(move|req|{if let Ok(v)=serde_json::from_str::<Value>(req.body()){b2.send(json!({"op":"web","id":id,"data":v}));}})
+        .with_ipc_handler(move|req|{
+            if req.body() == "gk-open-note" {
+                if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg("--gk-note").spawn(); }
+                return;
+            }
+            if let Ok(v)=serde_json::from_str::<Value>(req.body()){b2.send(json!({"op":"web","id":id,"data":v}));}})
         .with_on_page_load_handler(move|stage,_|if matches!(stage,wry::PageLoadEvent::Finished){b3.send(json!({"op":"loaded","id":id}));}).build(&w)?;
     bridge.send(json!({"op":"handle","id":id,"hwnd":w.hwnd()}));
     Ok(Surface {
@@ -154,6 +160,9 @@ fn run() -> Result<()> {
     let mut h = DefaultHasher::new();
     profile.hash(&mut h);
     let app_id = format!("com.gk-shot.studio.{:x}", h.finish());
+    if args.first().is_some_and(|a| a == "--gk-note") {
+        return notes::run(&root, &profile, &app_id);
+    }
     let instance = if gui {
         match SingleInstance::acquire(&app_id)? {
             Acquired::Forwarded => return Ok(()),

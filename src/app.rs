@@ -13,7 +13,8 @@ use cpui_desktop::{
 };
 use image::RgbaImage;
 
-use crate::capture;
+use crate::{capture, translate, update::Updates};
+use std::sync::Arc;
 use crate::clipboard;
 use crate::config::{set_autostart, Action, AppConfig, Lang};
 use crate::editor::{Editor, EditorCmd, KeyAction};
@@ -55,11 +56,50 @@ pub struct Toast {
 
 pub struct PendingOcr {
     pub rx: Receiver<OcrMsg>,
+    in_place: bool,
     pub started: Instant,
 }
 
 pub struct OcrDialogState {
-    pub text: String,
+    source: Arc<translate::Source>,
+    text: String,
+    translated: String,
+    result: Option<RgbaImage>,
+    preview: Option<Bitmap>,
+    job: Option<translate::Job>,
+    image_mode: bool,
+    original: bool,
+    message: String,
+}
+
+impl OcrDialogState {
+    fn run(&mut self, settings: &translate::Settings) {
+        self.message.clear();
+        self.translated.clear();
+        self.result = None;
+        self.original = false;
+        self.preview = None;
+        self.job = Some(translate::start(settings.clone(), self.source.clone(), self.text.clone(), self.image_mode));
+    }
+
+    fn image(&self) -> &RgbaImage {
+        if self.original { &self.source.image } else { self.result.as_ref().unwrap_or(&self.source.image) }
+    }
+
+    fn poll(&mut self, lang: Lang) {
+        let Some(job) = &self.job else { return };
+        match job.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(view)) => {
+                self.translated = view.text;
+                self.result = view.image;
+                self.preview = None;
+            }
+            Ok(Err(e)) => self.message = format!("{}: {e}", t(lang, "tr.failed")),
+            Err(_) => self.message = t(lang, "tr.failed").into(),
+        }
+        self.job = None;
+    }
 }
 
 pub struct EditorWindow {
@@ -138,6 +178,8 @@ impl WinHost for Ui<'_> {
 
 pub struct GkShotApp {
     pub cfg: AppConfig,
+    pub updates: Updates,
+    pub key_input: String,
     pub lang: Lang,
     pub tab: Tab,
     pub history: History,
@@ -183,6 +225,8 @@ impl GkShotApp {
         let shortcuts = GlobalShortcuts::new(APP_ID).ok();
         let mut app = Self {
             cfg,
+            updates: Updates::new(Instant::now()),
+            key_input: String::new(),
             lang,
             tab: Tab::Capture,
             history,
@@ -571,9 +615,14 @@ impl GkShotApp {
     }
 
     pub fn start_ocr_job(&mut self, img: RgbaImage) {
+        self.start_recognition(img, false);
+    }
+
+    fn start_recognition(&mut self, img: RgbaImage, in_place: bool) {
         let (tx, rx) = channel();
         ocr::recognize_async(img, self.cfg.ocr_language.clone(), tx);
         self.ocr_pending.push(PendingOcr {
+            in_place,
             rx,
             started: Instant::now(),
         });
@@ -635,7 +684,7 @@ impl GkShotApp {
                 if ov.phase_is_edit() && ov.editor.is_some() {
                     let mut at = ov.toolbar_at;
                     let mut cmds: Vec<EditorCmd> = Vec::new();
-                    ui.floating_panel(&mut at).w(600.0).children(|ui| {
+                    ui.floating_panel(&mut at).w(665.0).children(|ui| {
                         if let Some(ed) = ov.editor.as_mut() {
                             cmds = ed.toolbar_ui(ui, lang);
                         }
@@ -726,9 +775,9 @@ impl GkShotApp {
                         self.close_overlay(host);
                         self.add_pin_image(host, img, screen_pos);
                     }
-                    EditorCmd::Ocr => {
+                    EditorCmd::Ocr | EditorCmd::Translate => {
                         self.close_overlay(host);
-                        self.start_ocr_job(img);
+                        self.start_recognition(img, cmd == EditorCmd::Translate);
                     }
                     EditorCmd::Qr => {
                         self.close_overlay(host);
@@ -993,61 +1042,81 @@ impl GkShotApp {
 
     fn ocr_ui(&mut self, ui: &mut Ui<'_>) {
         let lang = self.lang;
-        if self.ocr_dialog.is_none() {
-            ui.close_window();
-            return;
-        }
-        let mut copy = false;
-        let mut pin = false;
-        let mut close = false;
-        {
-            let dlg = self.ocr_dialog.as_mut().expect("checked above");
-            ui.column().fill().p(14).gap(10).children(|ui| {
-                ui.heading(t(lang, "ocr.window"));
-                ui.scroll().w_fill().h_fill().children(|ui| {
-                    ui.textarea(&mut dlg.text).w_fill().h(260.0).mono();
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    if ui.button(t(lang, "ocr.copy")).primary().clicked() {
-                        copy = true;
+        let Some(mut dlg) = self.ocr_dialog.take() else { ui.close_window(); return };
+        dlg.poll(lang);
+        let busy = dlg.job.is_some();
+        let (ww, wh) = ui.window_size();
+        let mut close = ui.key_pressed(Key::Escape);
+        ui.column().fill().p(18).gap(12).children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                for (image, key) in [(false, "tr.compare"), (true, "tr.picture")] {
+                    let button = ui.button(t(lang, key)).disabled(busy);
+                    let button = if image == dlg.image_mode { button.primary() } else { button.ghost() };
+                    if button.clicked() { dlg.image_mode = image; }
+                }
+                ui.spacer();
+                ui.text(t(lang, "tr.target")).muted().text_sm();
+                if ui.select(&mut self.cfg.translation.target, translate::LANGUAGES).w(130.0).disabled(busy).changed() {
+                    self.cfg.save();
+                    dlg.translated.clear(); dlg.result = None; dlg.preview = None; dlg.original = false;
+                }
+                let label = if busy { "tr.busy" } else { "tr.action" };
+                if ui.button(t(lang, label)).primary().disabled(busy || (!dlg.image_mode && dlg.text.trim().is_empty())).clicked() {
+                    dlg.run(&self.cfg.translation);
+                }
+            });
+            if dlg.image_mode {
+                if dlg.preview.is_none() {
+                    let image = dlg.image();
+                    dlg.preview = Bitmap::from_rgba(image.width(), image.height(), image.as_raw().clone());
+                }
+                ui.column().w_fill().h_fill().items_center().justify_center().rounded(10).bg_surface().children(|ui| {
+                    if let Some(bmp) = &dlg.preview {
+                        let (w, h) = bmp.size();
+                        let scale = ((ww - 44.0) / w as f32).min((wh - 160.0) / h as f32).min(2.0);
+                        ui.image(bmp).size(w as f32 * scale, h as f32 * scale);
                     }
-                    if ui.button(t(lang, "ocr.pin")).outline().clicked() {
-                        pin = true;
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if ui.button(t(lang, if dlg.original { "tr.picture" } else { "tr.original" })).outline().disabled(dlg.result.is_none()).clicked() {
+                        dlg.original = !dlg.original; dlg.preview = None;
                     }
                     ui.spacer();
-                    if ui.button(t(lang, "common.close")).ghost().clicked() {
-                        close = true;
+                    if ui.button(t(lang, "editor.copy")).primary().clicked() { self.copy_image_action(dlg.image().clone()); }
+                    if ui.button(t(lang, "editor.save")).outline().clicked() { self.save_image_action(dlg.image().clone(), true); }
+                    if ui.button(t(lang, "editor.pin")).outline().clicked() { self.add_pin_image(ui, dlg.image().clone(), capture::cursor_pos()); close = true; }
+                    if ui.button(t(lang, "common.close")).ghost().clicked() { close = true; }
+                });
+            } else {
+                ui.grid_cols(2).w_fill().gap(14).children(|ui| {
+                    for (idx, (title, text)) in [("tr.source", &mut dlg.text), ("tr.result", &mut dlg.translated)].into_iter().enumerate() {
+                        ui.key(idx, |ui| {
+                            ui.column().w_fill().gap(10).children(|ui| {
+                                ui.text(t(lang, title)).font_semibold();
+                                let field = ui.textarea(text).w_fill().h(wh - 192.0);
+                                let field = if busy || idx == 1 { field.read_only() } else { field };
+                                if field.changed() && idx == 0 {
+                                    dlg.message = t(lang, "tr.edited").into();
+                                }
+                                ui.row().gap(8).children(|ui| {
+                                    if ui.button(t(lang, "ocr.copy")).outline().disabled(text.is_empty()).clicked() {
+                                        dlg.message = clipboard::copy_text(text).map(|_| t(lang, "common.copied").to_string()).unwrap_or_else(|e| e);
+                                    }
+                                    if ui.button(t(lang, "ocr.pin")).ghost().disabled(text.is_empty()).clicked() {
+                                        self.add_pin_text(ui, text.clone(), capture::cursor_pos()); close = true;
+                                    }
+                                });
+                            });
+                        });
                     }
                 });
-            });
-        }
-        if ui.key_pressed(Key::Escape) {
-            close = true;
-        }
-        if copy {
-            if let Some(dlg) = &self.ocr_dialog {
-                let text = dlg.text.clone();
-                match clipboard::copy_text(&text) {
-                    Ok(()) => self.toast(t(self.lang, "common.copied"), NoticeKind::Ok),
-                    Err(e) => {
-                        let msg = format!("{}: {e}", t(self.lang, "editor.clipboard_fail"));
-                        self.toast(msg, NoticeKind::Err);
-                    }
-                }
             }
-        }
-        if pin {
-            if let Some(dlg) = self.ocr_dialog.as_ref() {
-                let text = dlg.text.clone();
-                let (cx, cy) = capture::cursor_pos();
-                self.add_pin_text(ui, text, (cx, cy));
-            }
-            close = true;
-        }
-        if close {
-            self.ocr_dialog = None;
-            ui.close_window();
-        } else {
+            let note = if busy { t(lang,"tr.busy") } else if !dlg.message.is_empty() { &dlg.message }
+                else if dlg.image_mode && (dlg.original || dlg.result.is_none()) { t(lang,"tr.original") } else { t(lang,"tr.privacy") };
+            ui.text(note).muted().text_sm();
+        });
+        if close { ui.close_window(); } else {
+            self.ocr_dialog = Some(dlg);
             ui.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -1130,9 +1199,9 @@ impl GkShotApp {
                     let pos = (cx - img.width() as i32 / 2, cy - img.height() as i32 / 2);
                     self.add_pin_image(ui, img, pos);
                 }
-                EditorCmd::Ocr => {
+                EditorCmd::Ocr | EditorCmd::Translate => {
                     let img = win.editor.bake();
-                    self.start_ocr_job(img);
+                    self.start_recognition(img, c == EditorCmd::Translate);
                 }
                 EditorCmd::Qr => {
                     let img = win.editor.bake();
@@ -1219,17 +1288,23 @@ impl GkShotApp {
         while i < self.ocr_pending.len() {
             match self.ocr_pending[i].rx.try_recv() {
                 Ok(OcrMsg::Done(res)) => {
-                    self.ocr_pending.remove(i);
+                    let in_place = self.ocr_pending.remove(i).in_place;
                     match res {
-                        Ok(text) if text.trim().is_empty() => self.toast(t(self.lang, "ocr.empty"), NoticeKind::Err),
-                        Ok(text) => {
-                            self.ocr_dialog = Some(OcrDialogState { text });
+                        Ok((doc, _)) if doc.text.trim().is_empty() => self.toast(t(self.lang, "ocr.empty"), NoticeKind::Err),
+                        Ok((doc, image)) => {
+                            let mut dlg = OcrDialogState {
+                                text: doc.text.clone(), source: Arc::new(translate::Source { doc, image }),
+                                translated: String::new(), message: String::new(), result: None,
+                                job: None, image_mode: in_place, preview: None, original: false,
+                            };
+                            if in_place { dlg.run(&self.cfg.translation); }
+                            self.ocr_dialog = Some(dlg);
                             if !app.windows().contains(&ocr_window()) {
                                 let opts = Options::new(format!("GK-Shot — {}", t(self.lang, "ocr.window")))
                                     .app_id("com.gk-shot.ocr")
                                     .theme(theme::app_theme())
-                                    .size(560.0, 430.0)
-                                    .min_size(440.0, 320.0)
+                                    .size(920.0, 590.0)
+                                    .min_size(760.0, 400.0)
                                     .resizable(true);
                                 app.open_window(ocr_window(), opts);
                             } else {
@@ -1464,6 +1539,11 @@ impl App for GkShotApp {
 
         self.poll_desktop_events(app);
         self.poll_channels(app);
+        if self.updates.poll() {
+            let msg = self.updates.status(self.lang);
+            if let Some(tray) = &self.tray { tray.set_tooltip(&format!("GK-Shot · {msg}")); }
+            self.toast(msg, NoticeKind::Info);
+        }
         if self.main_open && self.tab == Tab::History && self.history_checked.elapsed() >= Duration::from_secs(2) {
             self.history_checked = Instant::now();
             self.history.sync_recordings();
@@ -1481,6 +1561,7 @@ impl App for GkShotApp {
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == ocr_window() { self.ocr_dialog = None; }
         if window == Window::MAIN {
             if self.hotkey_capture.is_some() { self.cancel_hotkey_capture(); }
             self.main_open = false;

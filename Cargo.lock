@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "gk-shot"
-version = "0.0.1"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -1112,6 +1112,7 @@ dependencies = [
  "gif",
  "image",
  "rqrr",
+ "semver",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

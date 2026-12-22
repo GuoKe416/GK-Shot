@@ -25,7 +25,7 @@ def verify():
     assert sha(studio / 'runtime/node.exe') == manifest['nodeSHA256']
     for filename, expected in manifest['nativeSHA256'].items():
         assert sha(media / filename) == expected, filename
-    for file in ['GK-Shot.exe', 'ocr/RapidOCR-json.exe', 'studio/service/init.js',
+    for file in ['GK-Shot.exe', 'ocr/RapidOCR-json.exe', 'studio/service/init.js', 'studio/service/notes.js',
                  'studio/service/service.mjs', 'studio/dist/index.html', 'studio/runtime/LICENSE.txt']:
         assert (package / file).is_file(), file
     for filename in ['electron.exe', 'app.asar', 'chrome.dll', 'chrome_100_percent.pak', 'resources.pak']:

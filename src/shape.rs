@@ -115,8 +115,18 @@ fn font() -> Option<&'static FontVec> {
     .as_ref()
 }
 
+fn font_for(text: &str) -> Option<&'static FontVec> {
+    static KOREAN: OnceLock<Option<FontVec>> = OnceLock::new();
+    if text.chars().any(|c| matches!(c, '\u{ac00}'..='\u{d7af}')) {
+        if let Some(font) = KOREAN.get_or_init(|| {
+            FontVec::try_from_vec(std::fs::read(r"C:\Windows\Fonts\malgun.ttf").ok()?).ok()
+        }) { return Some(font); }
+    }
+    font()
+}
+
 pub fn measure_text(text: &str, size: f32) -> (f32, f32) {
-    let Some(f) = font() else {
+    let Some(f) = font_for(text) else {
         return (estimate_text_width(text, size), size * 1.35 * text.lines().count().max(1) as f32);
     };
     let scale = PxScale::from(size);
@@ -134,7 +144,7 @@ pub fn measure_text(text: &str, size: f32) -> (f32, f32) {
 }
 
 pub fn draw_text(img: &mut RgbaImage, text: &str, origin: Pt, size: f32, color: Color) {
-    let Some(f) = font() else { return };
+    let Some(f) = font_for(text) else { return };
     let scale = PxScale::from(size);
     let scaled = f.as_scaled(scale);
     let src = color_rgba(&color);

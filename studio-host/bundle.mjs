@@ -18,6 +18,14 @@ const replace = (text, before, after) => {
 const plugin = {
 	name: "gk-native-shell",
 	setup(build) {
+		build.onLoad({ filter: /electron[\\/]star-prompt\.ts$/ }, (args) => ({
+			loader: "ts",
+			contents: replace(
+				fs.readFileSync(args.path, "utf8"),
+				'export const REPO_URL = "https://github.com/getopenscreen/openscreen";',
+				'export const REPO_URL = "https://github.com/GuoKe416/GK-Shot";',
+			),
+		}));
 		// The old shell and DPAPI do not share a storage format. Keep pre-upgrade
 		// files intact if a provider or MCP server is configured in the new host.
 		build.onLoad(
@@ -134,3 +142,12 @@ await esbuild.build({
 	plugins: [plugin],
 });
 fs.copyFileSync(path.join(here, "boot.mjs"), path.join(out, "boot.mjs"));
+await esbuild.build({
+	entryPoints: [path.join(root, "studio-host/notes.jsx")],
+	bundle: true,
+	platform: "browser",
+	target: "chrome110",
+	minify: true,
+	outfile: path.join(out, "notes.js"),
+	nodePaths: [path.join(source, "node_modules")],
+});

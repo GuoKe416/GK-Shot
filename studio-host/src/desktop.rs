@@ -54,6 +54,10 @@ pub fn sources(opts: &Value) -> Value {
         {
             return 1;
         }
+        let mut affinity = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) != 0 && affinity == WDA_EXCLUDEFROMCAPTURE {
+            return 1;
+        }
         let mut cloaked = 0u32;
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, &mut cloaked as *mut _ as _, 4);
         let mut rect = RECT::default();

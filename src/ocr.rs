@@ -22,7 +22,7 @@ static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 pub enum OcrMsg {
-    Done(Result<String, String>),
+    Done(Result<(Document, RgbaImage), String>),
 }
 
 struct JobDir(PathBuf);
@@ -47,12 +47,19 @@ struct TileResult {
 }
 #[derive(Deserialize)]
 struct LineResult { words: Vec<Word> }
-#[derive(Clone, Deserialize)]
-struct Word { text: String, x: f32, y: f32, w: f32, h: f32 }
+#[derive(Debug, Clone, Deserialize)]
+pub struct Word { pub text: String, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+#[derive(Debug, Default)]
+pub struct Document {
+    pub text: String,
+    pub blocks: Vec<Word>,
+    pub row_ends: Vec<usize>,
+}
 
 pub fn recognize_async(img: RgbaImage, language: String, tx: Sender<OcrMsg>) {
     std::thread::spawn(move || {
-        let _ = tx.send(OcrMsg::Done(recognize_blocking(&img, &language)));
+        let _ = tx.send(OcrMsg::Done(recognize_document(&img, &language).map(|doc| (doc, img))));
     });
 }
 
@@ -118,6 +125,10 @@ fn prepare_tiles(img: &RgbaImage, dir: &Path) -> Result<Vec<Tile>, String> {
 }
 
 pub fn recognize_blocking(img: &RgbaImage, language: &str) -> Result<String, String> {
+    recognize_document(img, language).map(|doc| doc.text)
+}
+
+pub fn recognize_document(img: &RgbaImage, language: &str) -> Result<Document, String> {
     if img.width() == 0 || img.height() == 0 { return Err("OCR image is empty".into()); }
     let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = JobDir(app_data_dir().join("ocr").join(format!("job_{}_{seq}", now_stamp())));
@@ -259,7 +270,7 @@ fn recognize_windows(tiles: &[Tile], language: &str, dir: &Path) -> Result<Vec<T
     Ok(results)
 }
 
-fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> String {
+fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> Document {
     let mut lines: Vec<Vec<Word>> = Vec::new();
     for (tile, result) in tiles.iter().zip(results) {
         for line in result.lines {
@@ -287,7 +298,8 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> String {
         }
         rows.push(words);
     }
-    rows.into_iter().map(|mut words| {
+    let mut doc = Document::default();
+    for mut words in rows {
         words.sort_by(|a,b| a.x.total_cmp(&b.x));
         let mut merged: Vec<Word> = Vec::new();
         for word in words {
@@ -307,9 +319,12 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> String {
             }
             merged.push(word);
         }
+        let row_start = doc.blocks.len();
         let mut line = String::new();
         let mut previous: Option<&Word> = None;
         for word in &merged {
+            if word.text.trim().is_empty() || word.w <= 0.0 || word.h <= 0.0 { continue; }
+            let mut join = None;
             if let Some(prev) = previous {
                 let gap = word.x - prev.x - prev.w;
                 let cjk = |c: char| matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
@@ -317,13 +332,33 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> String {
                     && word.text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
                 let both_cjk = prev.text.chars().last().is_some_and(cjk) && word.text.chars().next().is_some_and(cjk);
                 if gap > prev.h.max(word.h) * 0.9 { line.push_str("  "); }
-                else if !both_cjk && latin_words && gap > prev.h.min(word.h) * 0.22 { line.push(' '); }
+                else {
+                    let sep = if !both_cjk && latin_words && gap > prev.h.min(word.h) * 0.22 { " " } else { "" };
+                    line.push_str(sep);
+                    join = Some(sep);
+                }
+            }
+            if let Some(sep) = join {
+                let block = doc.blocks.last_mut().unwrap();
+                block.text.push_str(sep);
+                block.text.push_str(&word.text);
+                block.w = block.w.max(word.x + word.w - block.x);
+                let bottom = (block.y + block.h).max(word.y + word.h);
+                block.y = block.y.min(word.y);
+                block.h = bottom - block.y;
+            } else {
+                doc.blocks.push(word.clone());
             }
             line.push_str(&word.text);
             previous = Some(word);
         }
-        line
-    }).collect::<Vec<_>>().join("\n")
+        if doc.blocks.len() != row_start {
+            if !doc.text.is_empty() { doc.text.push('\n'); }
+            doc.text.push_str(&line);
+            doc.row_ends.push(doc.blocks.len());
+        }
+    }
+    doc
 }
 
 #[cfg(test)]
@@ -393,7 +428,7 @@ mod tests {
         fs::create_dir_all(&dir.0).unwrap();
         let tiles = prepare_tiles(&image, &dir.0).unwrap();
         let results = recognize_windows(&tiles, "", &dir.0).unwrap();
-        assert_eq!(assemble(&tiles, results), "Hello world 2026");
+        assert_eq!(assemble(&tiles, results).text, "Hello world 2026");
     }
 
     #[test]

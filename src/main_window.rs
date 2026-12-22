@@ -11,6 +11,20 @@ use crate::theme::{self, NoticeKind};
 use crate::util::{self, ExportFormat};
 
 const LANGS: [(Lang, &str); 2] = [(Lang::Zh, "中文"), (Lang::En, "English")];
+fn support_images() -> &'static Vec<(&'static str, Bitmap)> {
+    static IMAGES: std::sync::OnceLock<Vec<(&str, Bitmap)>> = std::sync::OnceLock::new();
+    IMAGES.get_or_init(|| {
+        let images: [(&str, &[u8]); 3] = [
+            ("support.wechat", include_bytes!("../assets/support-wechat.jpg")),
+            ("support.alipay", include_bytes!("../assets/support-alipay.jpg")),
+            ("support.account", include_bytes!(concat!(env!("OUT_DIR"), "/official.jpg"))),
+        ];
+        images.into_iter().filter_map(|(label, data)| {
+            let image = image::load_from_memory(data).ok()?.resize(420, 420, image::imageops::FilterType::Lanczos3).to_rgba8();
+            Some((label, Bitmap::from_rgba(image.width(), image.height(), image.into_raw())?))
+        }).collect()
+    })
+}
 const EXPORTS: [(ExportFormat, &str); 3] = [
     (ExportFormat::Png, "PNG"),
     (ExportFormat::Jpeg, "JPEG"),
@@ -61,25 +75,6 @@ impl GkShotApp {
             });
             ui.separator();
             ui.column().w_fill().h_fill().gap(0).children(|ui| {
-                ui.row().w_fill().px(24).py(18).gap(12).items_center().bg_surface().children(|ui| {
-                    ui.column().gap(4).children(|ui| {
-                        let (title, sub) = match self.tab {
-                            Tab::Capture => ("nav.home", "page.capture.sub"),
-                            Tab::Studio => ("studio.title", "studio.sub"),
-                            Tab::History => ("history.title", "page.history.sub"),
-                            Tab::Hotkeys => ("hotkeys.title", "page.hotkeys.sub"),
-                            Tab::Settings => ("nav.settings", "page.settings.sub"),
-                        };
-                        ui.text(t(lang, title)).text_size(22.0).font_semibold();
-                        ui.text(t(lang, sub)).muted().text_sm();
-                    });
-                    ui.spacer();
-                    if ui.select(&mut self.cfg.lang, &LANGS).w(104.0).small().changed() {
-                        self.lang = self.cfg.lang;
-                        self.cfg.save();
-                    }
-                });
-                ui.separator();
                 ui.key(self.tab, |ui| {
                     match self.tab {
                         Tab::Capture => self.capture_tab(ui),
@@ -93,6 +88,11 @@ impl GkShotApp {
                 ui.row().w_fill().px(20).py(9).bg_surface().children(|ui| {
                     ui.text(t(lang, "app.tagline")).muted().text_size(11.0);
                     ui.spacer();
+                    if let Some(v) = &self.updates.available {
+                        if ui.button(format!("{} v{v}", t(lang, "update.new"))).small().link().clicked() {
+                            util::open_url(crate::update::LATEST);
+                        }
+                    }
                     ui.text(format!("v{}  ·  {} GuoKe", env!("CARGO_PKG_VERSION"), t(lang, "app.developer")))
                         .muted().text_size(11.0);
                 });
@@ -130,14 +130,20 @@ impl GkShotApp {
             ui.text("GK-Shot").font_medium().text_sm();
             ui.text("/  Capture & Studio").muted().text_size(11.0);
             ui.spacer();
-            if ui.button("—").ghost().large().w(46).aria_label(t(lang, "window.minimize"))
-                .tooltip(t(lang, "window.minimize")).clicked() { ui.minimize_window(); }
-            let maximized = ui.window_maximized();
-            if ui.button(if maximized { "❐" } else { "□" }).ghost().large().w(46)
-                .aria_label(t(lang, "window.maximize")).maximize_button()
-                .tooltip(t(lang, "window.maximize")).clicked() { ui.set_window_maximized(!maximized); }
-            if ui.button("×").ghost().large().w(46).aria_label(t(lang, "common.close"))
-                .tooltip(t(lang, "common.close")).clicked() { ui.request_close(); }
+            ui.row().gap(2).pr(6).items_center().children(|ui| {
+                if ui.button("").icon(IconName::Minus).icon_only().ghost().w(40)
+                    .aria_label(t(lang, "window.minimize")).tooltip(t(lang, "window.minimize")).clicked() { ui.minimize_window(); }
+                let maximized = ui.window_maximized();
+                let icon = if maximized { IconName::WindowRestore } else { IconName::WindowMaximize };
+                if ui.button("").icon(icon).icon_only().ghost().w(40).maximize_button()
+                    .aria_label(t(lang, "window.maximize")).tooltip(t(lang, "window.maximize")).clicked() { ui.set_window_maximized(!maximized); }
+                let mut close = ui.theme();
+                close.muted = Color::hex(0xFFCFD3);
+                ui.with_theme(close, |ui| {
+                    if ui.button("").icon(IconName::Close).icon_only().ghost().w(40)
+                        .aria_label(t(lang, "common.close")).tooltip(t(lang, "common.close")).clicked() { ui.request_close(); }
+                });
+            });
         });
     }
 
@@ -154,6 +160,9 @@ impl GkShotApp {
                         }
                         if ui.button(t(lang, "studio.edit")).large().outline().icon(IconName::FolderOpen).clicked() {
                             self.launch_studio(true);
+                        }
+                        if ui.button(t(lang, "studio.note")).large().outline().icon(IconName::FileText).tooltip(t(lang, "studio.note_hint")).clicked() {
+                            if let Err(e) = crate::studio::note(lang) { self.toast(e, NoticeKind::Err); }
                         }
                     });
                     ui.text(format!("{}  {}", t(lang, "act.record_toggle"), self.cfg.hotkeys.get(Action::RecordToggle))).mono().text_color(Color::hex(theme::ACCENT));
@@ -508,6 +517,14 @@ impl GkShotApp {
                 // ----- general -----
                 ui.card().w_fill().children(|ui| {
                     ui.text(t(lang, "settings.general")).font_semibold();
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(t(lang, "settings.language"));
+                        ui.spacer();
+                        if ui.select(&mut self.cfg.lang, &LANGS).w(160.0).changed() {
+                            self.lang = self.cfg.lang;
+                            changed = true;
+                        }
+                    });
                     changed |= ui.switch(&mut self.cfg.close_to_tray, t(lang, "settings.close_to_tray")).changed();
                     changed |= ui.switch(&mut self.cfg.start_in_tray, t(lang, "settings.start_in_tray")).changed();
                     let c = ui.switch(&mut self.cfg.auto_start, t(lang, "settings.auto_start")).changed();
@@ -564,9 +581,68 @@ impl GkShotApp {
                     });
                 });
 
+                ui.card().w_fill().children(|ui| {
+                    ui.text(t(lang, "tr.action")).font_semibold();
+                    let cfg = &mut self.cfg.translation;
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(t(lang, "tr.target"));
+                        ui.spacer();
+                        changed |= ui.select(&mut cfg.target, crate::translate::LANGUAGES).w(215.0).changed();
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(t(lang, "tr.provider"));
+                        ui.spacer();
+                        changed |= ui.select(&mut cfg.custom, &[(false, t(lang, "tr.microsoft")), (true, t(lang, "tr.custom"))]).w(215.0).changed();
+                    });
+                    if cfg.custom {
+                        ui.row().w_fill().gap(12).items_center().children(|ui| {
+                            ui.text(t(lang, "tr.api"));
+                            if ui.text_input(&mut cfg.endpoint).w_fill().placeholder("https://example.com/translate").changed() {
+                                cfg.protected_key.clear();
+                                self.key_input.clear();
+                                changed = true;
+                            }
+                        });
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(t(lang, "tr.key"));
+                            let hint = if cfg.protected_key.is_empty() { "Bearer token" } else { "••••••••" };
+                            ui.text_input(&mut self.key_input).password().w_fill().placeholder(hint);
+                            if ui.button(t(lang, "editor.save")).outline().disabled(self.key_input.trim().is_empty()).clicked() {
+                                match cfg.set_key(&self.key_input) {
+                                    Ok(()) => { self.key_input.clear(); changed = true; }
+                                    Err(e) => { ui.text(e).muted(); }
+                                }
+                            }
+                            if ui.button(t(lang, "tr.clear")).ghost().clicked() {
+                                cfg.protected_key.clear(); self.key_input.clear(); changed = true;
+                            }
+                        });
+                        ui.text(t(lang, "tr.protocol")).muted().text_sm();
+                    }
+                    ui.text(t(lang, "tr.privacy")).muted().text_sm();
+                });
+                ui.card().w_fill().children(|ui| {
+                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                        ui.text(t(lang, "update.title")).font_semibold();
+                        ui.text(format!("v{}", env!("CARGO_PKG_VERSION"))).muted();
+                        ui.spacer();
+                        if self.updates.available.is_some() && ui.button(t(lang, "update.download")).primary().clicked() {
+                            util::open_url(crate::update::LATEST);
+                        }
+                        if ui.button(t(lang, "update.check")).outline().disabled(self.updates.busy()).clicked() { self.updates.check(); }
+                    });
+                    ui.text(self.updates.status(lang)).muted().text_sm();
+                });
+
                 // ----- about -----
                 ui.card().w_fill().children(|ui| {
                     ui.text(t(lang, "settings.about")).font_semibold();
+                    for (label, url) in [("about.github", crate::update::PROJECT), ("about.thanks", "https://github.com/getopenscreen/openscreen")] {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            ui.text(t(lang, label));
+                            if ui.button(url.trim_start_matches("https://")).link().small().clicked() { util::open_url(url); }
+                        });
+                    }
                     ui.text(t(lang, "about.free.desc")).font_medium();
                     ui.row().gap(8).items_center().children(|ui| {
                         ui.text(t(lang, "about.license.desc")).muted();
@@ -581,6 +657,19 @@ impl GkShotApp {
                 });
 
                 ui.text(t(lang, "settings.rows_hint")).muted().text_sm();
+                ui.card().w_fill().children(|ui| {
+                    ui.text(t(lang, "support.title")).font_semibold();
+                    let images = support_images();
+                    ui.grid_cols(images.len() as u32).w_fill().gap(16).children(|ui| {
+                        for (key, image) in images {
+                            ui.column().w_fill().items_center().p(12).gap(10).children(|ui| {
+                                let (w, h) = image.size();
+                                ui.image(image).size(210.0 * w as f32 / h as f32, 210.0);
+                                ui.text(t(lang, key)).font_medium();
+                            });
+                        }
+                    });
+                });
             });
         });
 

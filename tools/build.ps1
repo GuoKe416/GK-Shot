@@ -13,6 +13,8 @@ try {
     New-Item -ItemType Directory -Path 'target\windows-x64' -Force | Out-Null
     Copy-Item -LiteralPath 'target\release\gk-shot.exe' -Destination 'target\windows-x64\GK-Shot.exe'
     Copy-Item -LiteralPath 'README.md','LICENSE' -Destination 'target\windows-x64'
+    New-Item -ItemType Directory -Path 'target\windows-x64\assets' -Force | Out-Null
+    Copy-Item -LiteralPath 'assets\support-alipay.jpg','assets\support-wechat.jpg' -Destination 'target\windows-x64\assets'
     Copy-Item -LiteralPath 'assets\ocr' -Destination 'target\windows-x64' -Recurse -Force
     Copy-Item -LiteralPath 'docs' -Destination 'target\windows-x64' -Recurse -Force
     if (-not (Test-Path -LiteralPath 'target\windows-x64\studio\GK-Shot Studio.exe')) {

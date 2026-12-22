@@ -176,6 +176,7 @@ pub struct AppConfig {
     pub jpeg_quality: u8,
     /// BCP-47 tag such as "zh-Hans-CN"; empty means the Windows user profile languages.
     pub ocr_language: String,
+    pub translation: crate::translate::Settings,
     pub first_run: bool,
 }
 
@@ -201,6 +202,7 @@ impl Default for AppConfig {
             export_format: ExportFormat::Png,
             jpeg_quality: 90,
             ocr_language: String::new(),
+            translation: Default::default(),
             first_run: true,
         }
     }

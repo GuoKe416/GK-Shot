@@ -25,8 +25,8 @@
 
 ## 上手指南
 
-1. 打开 [最新 Release](https://github.com/GuoKe416/GK-Shot/releases/latest)，在 **Assets** 中下载文件名以 `windows-x64.7z` 结尾的完整包。`Source code` 是源码，不能直接运行。
-2. 将压缩包完整解压到一个新目录，保留 `ocr` 和 `studio` 文件夹，双击 **`GK-Shot.exe`**。无需单独安装 Node.js 或 Python。
+1. 打开 [最新 Release](https://github.com/GuoKe416/GK-Shot/releases/latest)，选择 Windows x64 **安装版**（`Setup.exe`）或**便携版**（`.7z`）。两者都包含本地 OCR 与录屏工作室。
+2. 安装版直接运行安装向导；便携版请完整解压到新目录，保留 `ocr` 和 `studio` 文件夹，双击 **`GK-Shot.exe`**。无需单独安装 Node.js 或 Python。
 3. 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> 框选屏幕。按 <kbd>Enter</kbd> 复制，或按 <kbd>Shift</kbd> + <kbd>Enter</kbd> 将截图钉在屏幕上。
 
 > 录屏工作室使用系统的 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)。若系统缺少该组件，请安装常青版（Evergreen）。中英文 OCR 模型随包提供；首次生成视频字幕时需联网下载语音模型。
@@ -47,7 +47,24 @@
 
 </details>
 
+## 截图翻译
+
+- **图中翻译**：框选后点击工具栏的「翻译」，在原文字位置查看译文。可切换原图、复制、保存或钉在屏幕上。
+- **文字对照**：按 `Ctrl+Alt+O` 框选，在左侧校对识别结果，再点击「翻译」，在右侧查看、复制或钉住译文。
+- **语言与服务**：「设置 → 翻译」中可选 11 种目标语言，默认简体中文。识别在本地完成，翻译时只发送文字，默认使用微软 Edge 网页翻译接口，服务可用性以微软为准。「设置 → 通用」单独控制界面语言。
+
+<details>
+<summary>自定义翻译接口</summary>
+
+在翻译服务中选择「自定义接口」，填写完整 HTTPS 地址（本机服务也支持 HTTP），可选填 Bearer 密钥并点击保存。密钥由 Windows 当前用户加密保护。更换地址后请重新填写密钥。
+
+请求为 `POST`，JSON 示例：`{"q":["Hello","World"],"source":"auto","target":"zh-Hans","format":"text"}`。返回 `{"translatedText":["你好","世界"]}`，译文数量和顺序须与输入一致。单批最多 50 段、4500 个 UTF-16 单元。
+
+</details>
+
 ## 录屏与剪辑
+
+**录屏便签**：在主窗口「录屏工作室」点击「录屏便签」，或在工作室录制页点击右上角便签图标。在无边框便签里用左侧工具栏排版，按 `Ctrl+B` 加粗、`Ctrl+1` 设置一级标题、`Ctrl+V` 粘贴图片。按 `Ctrl+Enter` 切换预览并隐藏工具栏。拖动顶部中间的手柄移动便签，点击图钉切换置顶。内容自动保存在本机。Windows 10 2004 及以上版本支持将便签排除在录制画面之外，录屏会显示便签背后的内容。系统不支持时会提示并停止显示便签。
 
 1. **选择录制内容。** 按 `Ctrl+Alt+R` 打开工作室，选择显示器或窗口。系统音频、麦克风、摄像头可以分别开关。
 2. **录制演示。** 按 `Ctrl+Alt+F9` 开始录制，按 `Ctrl+Alt+F10` 暂停或继续。再次按 `Ctrl+Alt+F9` 停止并进入编辑器。
@@ -89,7 +106,7 @@
 
 **如何升级，配置和录屏存在哪里？**
 
-退出旧版后，将新版本解压到新目录。保留原始录屏文件及同目录下的光标、摄像头和会话数据，方便后续编辑。跨版本升级时，编辑器主题等本地偏好可能需要重新设置。
+启动 1 分钟后自动检查更新，此后每 24 小时检查一次，也可在「设置 → 软件更新」手动检查。退出旧版后，运行新版安装包或把便携版解压到新目录。保留原始录屏文件及同目录下的光标、摄像头和会话数据，方便后续编辑。跨版本升级时，编辑器主题等本地偏好可能需要重新设置。
 
 | 内容 | 默认位置 |
 | --- | --- |
@@ -100,7 +117,7 @@
 
 ## 从源码构建
 
-在 Windows x64 上准备 Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK、Python 3.10+、Node.js 22.22.1 和 npm。首次构建会下载并校验固定版本的工作室源码与原生组件。
+在 Windows x64 上准备 Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK、Python 3.10+、Node.js 22.22.1 和 npm。制作安装包需 NSIS 3（将 `makensis.exe` 加入 PATH）。首次构建会下载并校验固定版本的工作室源码与原生组件。
 
 ```powershell
 git clone https://github.com/GuoKe416/GK-Shot.git
@@ -112,7 +129,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
 - **运行程序：** `target/windows-x64/GK-Shot.exe`
-- **发布产物：** `target/release-assets/` 下的 `.7z` 完整包与 `SHA256SUMS.txt`
+- **发布产物：** `target/release-assets/` 下的 `.7z` 便携包、`Setup.exe` 安装包与 `SHA256SUMS.txt`
 - **录屏回归：** 在交互式桌面运行 `python tools/check_studio.py --record`，使用专用测试窗口验证录制、历史、缩放与 MP4/GIF 导出。详见 [验证记录](docs/validation.md)。
 
 截图主程序和工作室桌面宿主由 Rust 实现。工作室使用系统 WebView2 展示 React 编辑器，随包提供的 Node.js 服务负责项目管理与原生音视频组件的调用。
@@ -123,6 +140,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 - 录屏编辑器基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0)（MIT）。原始许可、第三方声明和构建校验信息位于发行包的 `studio/resources/`。
 - 离线识字使用 RapidOCR 和 PP-OCRv4。详见 [组件来源](assets/ocr/THIRD-PARTY.md) 与 [许可文件](assets/ocr/licenses/)。
+
+## 支持 GK-Shot
+
+如果 GK-Shot 让你的工作更轻松，欢迎请开发者喝杯咖啡。感谢你的支持！
+
+<div align="center">
+  <table>
+    <tr><th>微信打赏</th><th>支付宝打赏</th></tr>
+    <tr>
+      <td align="center"><img src="assets/support-wechat.jpg" height="220" alt="微信打赏码"></td>
+      <td align="center"><img src="assets/support-alipay.jpg" height="220" alt="支付宝打赏码"></td>
+    </tr>
+  </table>
+</div>
 
 ## Star 趋势
 

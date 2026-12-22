@@ -172,6 +172,7 @@ pub enum EditorCmd {
     Save,
     Pin,
     Ocr,
+    Translate,
     Qr,
     Close,
 }
@@ -794,6 +795,9 @@ impl Editor {
             }
             if ui.button(t(lang, "editor.ocr")).small().outline().clicked() {
                 cmds.push(EditorCmd::Ocr);
+            }
+            if ui.button(t(lang, "tr.action")).small().outline().icon(IconName::Globe).clicked() {
+                cmds.push(EditorCmd::Translate);
             }
             if ui.button(t(lang, "editor.qr")).small().outline().clicked() {
                 cmds.push(EditorCmd::Qr);

@@ -144,7 +144,7 @@ impl CaptureOverlay {
         let (sw, sh) = (self.screen_w as f32 / s, self.screen_h as f32 / s);
         let (sx, sy, ew, eh) = (sel.x as f32 / s, sel.y as f32 / s, sel.w as f32 / s, sel.h as f32 / s);
         let _ = (ew, eh);
-        let tb_w = 600.0_f32;
+        let tb_w = 665.0_f32;
         let tb_h = 178.0_f32;
         let below = sy + eh + 10.0;
         let y = if below + tb_h <= sh { below } else { (sy - tb_h - 10.0).max(8.0) };

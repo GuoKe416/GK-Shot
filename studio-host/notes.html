@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+* { box-sizing:border-box }
+body { margin:0; color:#262c37; background:#fffef9; font:14px/1.65 "Segoe UI","Microsoft YaHei",sans-serif }
+#root { height:100vh; display:flex; flex-direction:column; overflow:hidden }
+header,nav,main { display:flex; align-items:center }
+header { flex:none; height:32px; padding:3px 4px; background:#fff4c8; user-select:none; gap:2px }
+nav { gap:2px }
+button { display:grid; place-items:center; width:27px; height:26px; color:#5f5a47; background:none; border:0; padding:0; border-radius:5px; cursor:pointer }
+button:hover { background:#32250012; color:#24231d }
+button[aria-pressed=true] { background:#ffffffdf; color:#1c56bc; box-shadow:0 1px 3px #39270018 }
+button:focus-visible { outline:2px solid #3478eb; outline-offset:-2px }
+#close:hover { background:#dc3a44; color:white }
+#drag { flex:1; height:100%; display:grid; place-items:center; cursor:move; color:#aa9961 }
+#drag svg { width:22px; height:17px }
+svg { width:15px; height:15px; stroke-width:1.8 }
+main { flex:1; align-items:stretch; min-height:0 }
+aside { width:34px; flex:none; display:flex; flex-direction:column; gap:3px; align-items:center; overflow:auto; padding:6px 0; background:#faf8ed; scrollbar-width:none }
+aside button { flex:none }
+textarea,article { flex:1; min-width:0; overflow:auto; padding:12px 14px; resize:none; border:none; outline:none; background:transparent; color:inherit; font:inherit; font-size:16px; line-height:1.65; overflow-wrap:anywhere; scrollbar-width:thin }
+article>:first-child { margin-top:0 }
+h1,h2,h3 { line-height:1.35; margin:1em 0 .45em }
+h1 { font-size:1.5em } h2 { font-size:1.3em }
+p,ul,ol { margin:.55em 0 } ul,ol { padding-left:1.5em }
+blockquote { border-left:3px solid #dbb140; margin-left:0; padding-left:12px; color:#566176 }
+pre,code { background:#efede3; border-radius:5px; padding:2px 4px } pre { overflow:auto; padding:9px }
+img { display:block; max-width:100%; height:auto; border-radius:6px; margin:10px 0 }
+table { border-collapse:collapse } td,th { border:1px solid #ccc; padding:4px 8px }
+[role=alert] { padding:4px 10px; font-size:12px; color:#aa3526 }
+</style></head><body><div id="root"></div><script src="/notes.js"></script></body></html>

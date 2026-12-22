@@ -26,6 +26,10 @@ pub fn launch(edit: bool, lang: Lang) -> Result<(), String> {
     command(if edit { "--gk-edit" } else { "--gk-record" }, None, lang)
 }
 
+pub fn note(lang: Lang) -> Result<(), String> {
+    command("--gk-note", None, lang)
+}
+
 pub fn recording_action(pause: bool, lang: Lang) -> Result<(), String> {
     command(if pause { "--gk-pause-recording" } else { "--gk-toggle-recording" }, None, lang)
 }

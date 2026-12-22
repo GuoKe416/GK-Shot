@@ -26,7 +26,11 @@ jobs:
         run: python ./tools/check_studio.py
       - name: Package
         shell: pwsh
-        run: ./tools/package.ps1
+        run: |
+          if (!(Get-Command makensis.exe -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+          ./tools/package.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: GK-Shot-Windows-x64

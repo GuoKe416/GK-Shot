@@ -54,6 +54,17 @@ if not source.exists():
 if not (source/".gk-customized").exists():
     run([sys.executable,root/"tools/customize_studio.py",source])
 
+# Update existing source caches as well as fresh builds.
+version = (root / "Cargo.toml").read_text(encoding="utf-8").split('version = "', 1)[1].split('"', 1)[0]
+for name in ("package.json", "package-lock.json"):
+    package_file = source / name
+    package = json.loads(package_file.read_text(encoding="utf-8"))
+    if package["version"] != version:
+        package["version"] = version
+        if name == "package-lock.json":
+            package["packages"][""]["version"] = version
+        package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
 environment={**os.environ,"HUSKY":"0","ELECTRON_SKIP_BINARY_DOWNLOAD":"1"}
 if not (source/"node_modules/typescript").exists():
     run(["npm.cmd","ci","--ignore-scripts","--no-audit","--no-fund"],source,environment)
@@ -87,6 +98,27 @@ if "gk.localhost" not in text:
     text = text.replace(to, to + '\n\tif (typeof location !== "undefined" && location.hostname === "gk.localhost" && !/^(https?|blob|data):/.test(filePath)) return `${location.origin}/__media?file=${encodeURIComponent(filePath)}`;')
     text = text.replace(back, back + '\n\tif (fileUrl.startsWith("https://gk.localhost/__media?")) return new URL(fileUrl).searchParams.get("file") ?? fileUrl;')
     media.write_text(text, encoding="utf-8", newline="\n")
+
+# Keep the recording notes entry and caption icons in sync in existing build caches.
+topbar = source / "src/components/ai-edition/v4/EditorTopBar.tsx"
+text = topbar.read_text(encoding="utf-8")
+if "gk-open-note" not in text:
+    anchor = '<div className={styles.windowButtons}>'
+    assert text.count(anchor) == 1
+    text = 'import { StickyNote as GkNote, Minus as GkMinus, Square as GkSquare, X as GkClose } from "lucide-react";\n' + text
+    text = text.replace(anchor, anchor + """
+                {mode === "rec" && <button type="button" title={window.electronAPI?.gkLocale === "en" ? "Recording notes" : "录屏便签"}
+                    aria-label={window.electronAPI?.gkLocale === "en" ? "Recording notes" : "录屏便签"}
+                    onClick={() => (window as Window & {ipc?: {postMessage: (s: string) => void}}).ipc?.postMessage("gk-open-note")}>
+                    <GkNote size={17} />
+                </button>}""")
+    for glyph, icon in [("−", "GkMinus"), ("□", "GkSquare"), ("×", "GkClose")]:
+        text = text.replace(f">{glyph}</button>", f"><{icon} size={{15}} /></button>")
+    topbar.write_text(text, encoding="utf-8", newline="\n")
+css = topbar.with_name("EditorShellV4.module.css")
+text = css.read_text(encoding="utf-8")
+if ".windowButtons button svg" not in text:
+    css.write_text(text + "\n.windowButtons button svg { display:block; margin:auto; }\n", encoding="utf-8", newline="\n")
 
 vite = (source / "vite.config.ts").read_text(encoding="utf-8")
 start = vite.index("plugins: [")
