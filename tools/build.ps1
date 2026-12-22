@@ -10,13 +10,13 @@ try {
     }
     & cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-    New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
-    Copy-Item -LiteralPath 'target\release\gk-shot.exe' -Destination 'dist\GK-Shot.exe'
-    Copy-Item -LiteralPath 'README.md','LICENSE' -Destination 'dist'
-    Copy-Item -LiteralPath 'assets\ocr' -Destination 'dist' -Recurse -Force
-    Copy-Item -LiteralPath 'docs' -Destination 'dist' -Recurse -Force
-    if (-not (Test-Path -LiteralPath 'dist\studio\GK-Shot Studio.exe')) {
-        Write-Warning 'Studio is not bundled. Run without -SkipStudio to build the complete application.'
+    New-Item -ItemType Directory -Path 'target\windows-x64' -Force | Out-Null
+    Copy-Item -LiteralPath 'target\release\gk-shot.exe' -Destination 'target\windows-x64\GK-Shot.exe'
+    Copy-Item -LiteralPath 'README.md','LICENSE' -Destination 'target\windows-x64'
+    Copy-Item -LiteralPath 'assets\ocr' -Destination 'target\windows-x64' -Recurse -Force
+    Copy-Item -LiteralPath 'docs' -Destination 'target\windows-x64' -Recurse -Force
+    if (-not (Test-Path -LiteralPath 'target\windows-x64\studio\GK-Shot Studio.exe')) {
+        Write-Warning 'Studio has not been built. Run the full build before packaging.'
     }
-    Write-Output 'Built dist\GK-Shot.exe with its offline OCR engine and available Studio package.'
+    Write-Output 'Built target\windows-x64\GK-Shot.exe with its offline OCR engine and Rust Studio.'
 } finally { Pop-Location }

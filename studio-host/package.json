@@ -1,0 +1,11 @@
+{
+  "name": "gk-shot-studio-build",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "7zip-bin": "5.2.0",
+    "jpeg-js": "0.4.4",
+    "node-win-x64": "22.22.1",
+    "pngjs": "7.0.0"
+  }
+}

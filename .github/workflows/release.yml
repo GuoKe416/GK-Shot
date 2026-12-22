@@ -22,13 +22,15 @@ jobs:
       - name: Build complete application
         shell: pwsh
         run: ./tools/build.ps1
+      - name: Verify the Rust Studio package
+        run: python ./tools/check_studio.py
       - name: Package
         shell: pwsh
         run: ./tools/package.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: GK-Shot-Windows-x64
-          path: target/packages/*
+          path: target/release-assets/*
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -39,6 +41,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             Write-Output 'Release already published; this build is available as a workflow artifact.'
           } else {
-            gh release create $env:GITHUB_REF_NAME target/packages/* --title "GK-Shot $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+            gh release create $env:GITHUB_REF_NAME target/release-assets/* --title "GK-Shot $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
             if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
           }

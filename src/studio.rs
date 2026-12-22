@@ -14,7 +14,7 @@ fn executable() -> Result<PathBuf, String> {
     }
     // Development launches can use the package built in the source checkout.
     if let Ok(current) = std::env::current_dir() {
-        let development = current.join("dist/studio/GK-Shot Studio.exe");
+        let development = current.join("target/windows-x64/studio/GK-Shot Studio.exe");
         if development.is_file() {
             return Ok(development);
         }

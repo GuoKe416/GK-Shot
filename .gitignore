@@ -5,3 +5,5 @@
 /.vscode
 *.pdb
 __pycache__/
+/studio-host/target/
+/studio-host/node_modules/

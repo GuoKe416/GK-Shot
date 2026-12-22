@@ -1,7 +1,7 @@
 """Build the branded Studio from pinned MIT source and matching upstream native helpers.
 
-Requires Python, Node/npm and network access on first build. No upstream Electron archive
-is modified: electron-builder packages our compiled sources using the official Electron SDK.
+The Rust desktop host uses the system WebView2 runtime. The pinned installer supplies
+only the native media libraries and their notices, not a browser or desktop shell.
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,39 +57,76 @@ if not (source/".gk-customized").exists():
 environment={**os.environ,"HUSKY":"0","ELECTRON_SKIP_BINARY_DOWNLOAD":"1"}
 if not (source/"node_modules/typescript").exists():
     run(["npm.cmd","ci","--ignore-scripts","--no-audit","--no-fund"],source,environment)
-if not (source/"node_modules/electron/dist/electron.exe").exists():
-    environment.pop("ELECTRON_SKIP_BINARY_DOWNLOAD",None)
-    run(["node","node_modules/electron/install.js"],source,environment)
-
-seven = base/"tools/node_modules/7zip-bin/win/x64/7za.exe"
-if not seven.exists():
-    run(["npm.cmd","install","--prefix",base/"tools","--ignore-scripts","--no-audit","--no-fund","7zip-bin"])
+host = root / "studio-host"
+tools = base / "host-tools"
+tools.mkdir(exist_ok=True)
+locked = tools / "package-lock.json"
+tools_changed = not locked.is_file() or locked.read_bytes() != (host / "package-lock.json").read_bytes()
+for filename in ("package.json", "package-lock.json"):
+    shutil.copy2(host / filename, tools / filename)
+node = tools / "node_modules/node-win-x64/bin/node.exe"
+node_digest = "923a41f268ab49ede2e3363fbdd9e790609e385c6f3ca880b4ee9a56a8133e5a"
+if tools_changed or not node.exists() or not (tools / "node_modules/pngjs").exists():
+    run(["npm.cmd", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], tools)
+if hashlib.sha256(node.read_bytes()).hexdigest() != node_digest:
+    raise RuntimeError("Node does not match the pinned Windows distribution")
+node_license = base / "NODE-LICENSE.txt"
+fetch("https://raw.githubusercontent.com/nodejs/node/v22.22.1/LICENSE", node_license,
+      "c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4")
+seven = tools / "node_modules/7zip-bin/win/x64/7za.exe"
 if not (installer/"resources/electron/native/bin/win32-x64/wgc-capture.exe").exists():
     run([seven,"x",base/"upstream-2.5.0.exe",f"-o{installer}","-y"])
 
-native=installer/"resources/electron/native/bin/win32-x64"
-development_native=source/"electron/native/bin/win32-x64"
-shutil.copytree(native,development_native,dirs_exist_ok=True)
-if "--package-built" not in sys.argv:
-    run(["npm.cmd","run","build-vite"],source)
+# Route recordings through the host's private range reader, including legacy projects.
+media = source / "src/components/video-editor/projectPersistence.ts"
+text = media.read_text(encoding="utf-8")
+if "gk.localhost" not in text:
+    to = "export function toFileUrl(filePath: string): string {"
+    back = "export function fromFileUrl(fileUrl: string): string {"
+    assert text.count(to) == text.count(back) == 1
+    text = text.replace(to, to + '\n\tif (typeof location !== "undefined" && location.hostname === "gk.localhost" && !/^(https?|blob|data):/.test(filePath)) return `${location.origin}/__media?file=${encodeURIComponent(filePath)}`;')
+    text = text.replace(back, back + '\n\tif (fileUrl.startsWith("https://gk.localhost/__media?")) return new URL(fileUrl).searchParams.get("file") ?? fileUrl;')
+    media.write_text(text, encoding="utf-8", newline="\n")
 
-extra=[{"from":str(installer/"resources"/name),"to":name} for name in
-       ["LICENSE","THIRD-PARTY-NOTICES.md","THIRD-PARTY-LICENSES.txt","electron","fonts","cursors","wallpapers","mediapipe"]]
-config={
-    "appId":"com.gk-shot.studio", "productName":"GK-Shot Studio", "asar":True,
-    "copyright":"© 2026 GuoKe; © 2025-2026 OpenScreen contributors — MIT License",
-    "npmRebuild":False, "publish":None,
-    "directories":{"output":str(base/"package"),"buildResources":"build"},
-    "files":["dist","dist-electron","package.json","!dist/demo.gif","!dist/preview*.png",
-             "!dist/wallpapers/**","!dist/fonts/**","!dist/cursors/**","!dist/mediapipe/**","!node_modules/**"],
-    "extraResources":extra,
-    "win":{"icon":str(root/"assets/gk-shot.ico"),"target":"dir","executableName":"GK-Shot Studio"},
-}
-(source/"gk-builder.json").write_text(json.dumps(config,indent=2),encoding="utf-8")
-run(["npx.cmd","electron-builder","--win","--x64","--dir","--config","gk-builder.json","--publish","never"],source)
-output=root/"dist/studio"
-shutil.copytree(base/"package/win-unpacked",output,dirs_exist_ok=True)
+vite = (source / "vite.config.ts").read_text(encoding="utf-8")
+start = vite.index("plugins: [")
+end = vite.index("\n\tresolve: {", start)
+vite = vite[:start] + 'base: "./",\n\tplugins: [react()],' + vite[end:]
+vite = vite.replace('import electron from "vite-plugin-electron/simple";', '')
+(source / "vite.gk.ts").write_text(vite, encoding="utf-8")
+web = base / "web"
+if "--package-built" not in sys.argv:
+    run(["node", "node_modules/vite/bin/vite.js", "build", "--config", "vite.gk.ts", "--outDir", web, "--emptyOutDir"], source)
+run(["cargo", "build", "--release", "--locked", "--manifest-path", host / "Cargo.toml", "--target-dir", root / "target/studio-host"])
+output = root / "target/windows-x64/studio"
+run(["node", host / "bundle.mjs", output])
+(output / "runtime").mkdir(exist_ok=True)
+shutil.copy2(node, output / "runtime/node.exe")
+shutil.copy2(node_license, output / "runtime/LICENSE.txt")
+for dep in ("pngjs", "jpeg-js"):
+    shutil.copy2(tools / f"node_modules/{dep}/LICENSE", output / f"service/{dep}-LICENSE.txt")
+shutil.copy2(root / "target/studio-host/release/gk-studio.exe", output / "GK-Shot Studio.exe")
+for name in ("index.html", "assets", "sounds", "wasm", "openscreen.png", "rec-button.png", "gk-shot.ico", "fonts", "wallpapers", "mediapipe", "cursors"):
+    src = web / name
+    dst = output / "dist" / name
+    dst.parent.mkdir(exist_ok=True)
+    if src.is_dir():
+        # Asset names include a content hash. Old chunks must not accumulate in the release.
+        if name == "assets" and dst.is_dir():
+            for asset in dst.iterdir():
+                if asset.is_file() and not (src / asset.name).exists():
+                    asset.unlink()
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    else:
+        shutil.copy2(src, dst)
+resources = output / "resources"
+resources.mkdir(exist_ok=True)
+for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"):
+    shutil.copy2(installer / "resources" / name, resources / name)
+native = installer / "resources/electron/native/bin/win32-x64"
+shutil.copytree(native, resources / "electron/native/bin/win32-x64", dirs_exist_ok=True)
 manifest={"upstreamTag":tag,"upstreamCommit":commit,"installerSHA256":installer_sha,
           "sourceArchiveSHA256":source_digest,"nativeSHA256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in native.iterdir() if p.is_file()}}
+manifest.update(host="Rust/WebView2", nodeSHA256=node_digest)
 (output/"resources/GK-STUDIO-BUILD.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
 print("Built",output/"GK-Shot Studio.exe",flush=True)

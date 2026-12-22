@@ -6,6 +6,8 @@
 
 ## v0.0.1
 
+**一份完整的 Windows x64 包。** 截图主程序与工作室桌面窗口均由 Rust 驱动。工作室使用系统 WebView2 显示多轨编辑器，项目与录制服务使用包内 Node.js 运行。无需安装 Node.js 或另装录屏插件。
+
 - 顶部导航、下方内容区，包含截图、录屏工作室、历史、快捷键和设置。
 - 全新 G 字标、无边框窗口和自定义最小化、最大化、关闭按钮；支持启动后自动最小化到托盘。
 - 点击快捷键按钮录入新组合，预览后保存；检测重复和系统占用，失败时保留原组合。Esc 或切换页面取消修改。
@@ -23,7 +25,7 @@
 
 ## 运行
 
-发行包内直接打开 `GK-Shot.exe`；源码构建后位于 `dist/GK-Shot.exe`。请保留旁边的 **ocr**（识别引擎和模型）与 **studio**（录屏编辑器）文件夹及许可文件。用户无需安装 Python。OCR 在本地运行，首次生成视频字幕需要下载语音模型。
+将 `.7z` 完整解压到新目录，打开 `GK-Shot.exe`；源码构建后位于 `target/windows-x64/GK-Shot.exe`。请保留旁边的 **ocr**（识别引擎和模型）与 **studio**（录屏编辑器）文件夹及许可文件。用户无需安装 Python。OCR 在本地运行，首次生成视频字幕需要下载语音模型。工作室需要 Microsoft Edge WebView2 Runtime；缺少时请安装微软官方常青版运行时。升级前退出旧程序，建议解压到新目录，避免残留旧版浏览器文件。旧项目、历史和录制设置仍从原用户目录读取；编辑器主题等网页本地偏好可能需重设。
 
 - 配置：`%APPDATA%\GK-Shot\config.json`
 - 历史索引：`%APPDATA%\GK-Shot\history.json`
@@ -55,16 +57,16 @@
 
 ## 构建
 
-要求 Windows 10/11 x64、Rust 1.89+、Python 3.10+、Node.js 22.22.1 和 npm。首次构建需要联网下载已固定版本的录屏工作室源码、Electron SDK 与原生录制组件。
+要求 Windows 10/11 x64、Rust 1.89+、Python 3.10+、Node.js 22.22.1 和 npm。首次构建联网下载固定版本的编辑器源码、工作室服务运行时和原生录制组件。Rust 宿主在 `studio-host`；构建时不下载 Electron SDK。
 
 ```powershell
 # 引擎已经在 assets/ocr 内；需要重新下载时运行：
 powershell -ExecutionPolicy Bypass -File tools/setup_ocr.ps1
 
-# 编译并将程序、模型、说明和许可复制到 dist：
+# 编译并将程序、模型、说明和许可复制到 target/windows-x64：
 powershell -ExecutionPolicy Bypass -File tools/build.ps1
 
-# 生成 Windows x64 压缩包及 SHA256：
+# 生成 target/release-assets 下的 Windows x64 完整 7z 包及 SHA256：
 powershell -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
@@ -76,13 +78,13 @@ powershell -ExecutionPolicy Bypass -File tools/e2e_ui.ps1
 cargo run -- --selftest
 powershell -ExecutionPolicy Bypass -File tools/e2e_test.ps1
 powershell -ExecutionPolicy Bypass -File tools/e2e_test_modes.ps1
-powershell -ExecutionPolicy Bypass -File tools/e2e_record.ps1
+python tools/check_studio.py --record
 ```
 
-界面端到端脚本会模拟鼠标键盘，请在本机桌面且测试窗口保持前台时运行。录屏工作室构建后可用 `node tools/studio_smoke.mjs` 检查录制页、独立声音开关及窗口按钮。验证结果及未覆盖的设备检查见 `docs/validation.md`。
+界面端到端脚本会模拟鼠标键盘，请在本机桌面且测试窗口保持前台时运行。录屏工作室构建后可用 `python tools/check_studio.py` 核对宿主、引擎完整性和无窗口启动，或在本机用 `python tools/check_studio.py --record` 录制测试窗口并验证 MP4 / GIF 导出。验证结果及未覆盖的设备检查见 `docs/validation.md`。
 
 OCR 回归样本位于 `tools/fixtures/ocr`，覆盖 12–14px 中英文、深色背景和低对比度。极小或模糊字形仍可能有误识别；涉及数字等重要内容请核对原图。
 
 ## 许可
 
-主程序许可见 [LICENSE](LICENSE)。录屏工作室基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0) 的 MIT 源码，使用 Radix UI 等 React 组件，并保留原始许可及第三方声明。构建来源和原生组件校验值见发行包 `studio/resources/GK-STUDIO-BUILD.json`。第三方识别引擎及模型的说明与原始许可位于 `ocr/THIRD-PARTY.md`、`ocr/licenses`；源码中位于 `assets/ocr`。
+主程序许可见 [LICENSE](LICENSE)。录屏工作室基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0) 的 MIT 源码，使用 WebView2、Radix UI 等 React 组件和随包提供的 Node.js 服务引擎，并保留原始许可及第三方声明。构建来源和原生组件校验值见发行包 `studio/resources/GK-STUDIO-BUILD.json`。第三方识别引擎及模型的说明与原始许可位于 `ocr/THIRD-PARTY.md`、`ocr/licenses`；源码中位于 `assets/ocr`。
