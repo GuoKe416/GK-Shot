@@ -131,5 +131,7 @@ edit("src/components/ai-edition/v4/EditorShellV4.module.css",lambda s:s+'''
 
 # Shared indigo accent; retain the editor's semantic red for recording and cuts.
 edit("src/styles/design-tokens.css",lambda s:s.replace('#10b981','#3b6df6').replace('#059669','#2856d8').replace('16, 185, 129','59, 109, 246').replace('#04221a','#ffffff'))
+from customize_recording import customize_recording
+customize_recording(source)
 marker.write_text("OpenScreen v2.5.0 → GK-Shot Studio 0.0.1\n",encoding="utf-8")
 print("Customized",source)

@@ -141,6 +141,8 @@ pub struct GkShotApp {
     pub lang: Lang,
     pub tab: Tab,
     pub history: History,
+    pub history_filter: Option<bool>,
+    history_checked: Instant,
     pub thumbs: HashMap<String, Bitmap>,
     pub toasts: Vec<Toast>,
     next_toast_id: u64,
@@ -184,6 +186,8 @@ impl GkShotApp {
             lang,
             tab: Tab::Capture,
             history,
+            history_filter: None,
+            history_checked: Instant::now() - Duration::from_secs(3),
             thumbs: HashMap::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -438,6 +442,11 @@ impl GkShotApp {
             Action::PinClipboard => self.pin_clipboard(host),
             Action::LongShot => self.open_overlay(host, OverlayMode::LongShot),
             Action::Record => self.launch_studio(false),
+            Action::RecordToggle | Action::RecordPause => {
+                if let Err(error) = crate::studio::recording_action(action == Action::RecordPause, self.lang) {
+                    self.error_toast("toast.failed", &error);
+                }
+            }
             Action::Ocr => self.open_overlay(host, OverlayMode::Ocr),
             Action::ColorPicker => self.open_overlay(host, OverlayMode::ColorPicker),
             Action::Ruler => self.open_overlay(host, OverlayMode::Ruler),
@@ -1455,6 +1464,10 @@ impl App for GkShotApp {
 
         self.poll_desktop_events(app);
         self.poll_channels(app);
+        if self.main_open && self.tab == Tab::History && self.history_checked.elapsed() >= Duration::from_secs(2) {
+            self.history_checked = Instant::now();
+            self.history.sync_recordings();
+        }
         self.tick_longshot(app);
         self.tick_recording(app);
 

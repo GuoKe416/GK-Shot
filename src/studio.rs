@@ -23,9 +23,23 @@ fn executable() -> Result<PathBuf, String> {
 }
 
 pub fn launch(edit: bool, lang: Lang) -> Result<(), String> {
+    command(if edit { "--gk-edit" } else { "--gk-record" }, None, lang)
+}
+
+pub fn recording_action(pause: bool, lang: Lang) -> Result<(), String> {
+    command(if pause { "--gk-pause-recording" } else { "--gk-toggle-recording" }, None, lang)
+}
+
+pub fn open_recording(path: &std::path::Path, lang: Lang) -> Result<(), String> {
+    command("--gk-open-recording", Some(path), lang)
+}
+
+fn command(argument: &str, path: Option<&std::path::Path>, lang: Lang) -> Result<(), String> {
     let exe = executable()?;
-    Command::new(&exe)
-        .arg(if edit { "--gk-edit" } else { "--gk-record" })
+    let mut child = Command::new(&exe);
+    child.arg(argument);
+    if let Some(path) = path { child.arg(path); }
+    child
         .env("GK_SHOT_LOCALE", if lang == Lang::Zh { "zh-CN" } else { "en" })
         .current_dir(exe.parent().unwrap())
         .spawn()

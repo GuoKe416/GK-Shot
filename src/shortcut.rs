@@ -213,4 +213,15 @@ mod tests {
         config.pin_clipboard = "alt+control+a".into();
         assert!(bindings(&config).is_err());
     }
+
+    #[test]
+    fn recording_controls_migrate_and_can_be_rebound() {
+        let mut config: HotkeyConfig = serde_json::from_str(r#"{"record":"Ctrl+Alt+R"}"#).unwrap();
+        assert_eq!(config.get(Action::RecordToggle), "Ctrl+Alt+F9");
+        assert_eq!(config.get(Action::RecordPause), "Ctrl+Alt+F10");
+        config.set(Action::RecordToggle, "Ctrl+Shift+F8");
+        assert!(bindings(&config).is_ok());
+        config.set(Action::RecordPause, "Ctrl+Shift+F8");
+        assert!(bindings(&config).is_err());
+    }
 }

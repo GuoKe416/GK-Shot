@@ -156,7 +156,8 @@ impl GkShotApp {
                             self.launch_studio(true);
                         }
                     });
-                    ui.text(self.cfg.hotkeys.get(Action::Record)).mono().text_color(Color::hex(theme::ACCENT));
+                    ui.text(format!("{}  {}", t(lang, "act.record_toggle"), self.cfg.hotkeys.get(Action::RecordToggle))).mono().text_color(Color::hex(theme::ACCENT));
+                    ui.text(format!("{}  {} · {}", t(lang, "act.record_pause"), self.cfg.hotkeys.get(Action::RecordPause), t(lang, "studio.hotkeys_hint"))).muted().text_sm();
                 });
                 ui.grid_cols(2).w_fill().gap(12).children(|ui| {
                     for (title, detail) in [("studio.zoom", "studio.zoom.desc"), ("studio.timeline", "studio.timeline.desc"),
@@ -235,7 +236,13 @@ impl GkShotApp {
         let mut act: Option<(HistAct, usize)> = None;
         ui.column().fill().p(22).gap(10).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                let count = tf(lang, "history.count_label", &[("n", &self.history.items.len().to_string())]);
+                for (label, filter) in [("history.all", None), ("history.images", Some(false)), ("history.recordings", Some(true))] {
+                    let button = ui.button(t(lang, label)).small();
+                    let button = if self.history_filter == filter { button.primary() } else { button.outline() };
+                    if button.clicked() { self.history_filter = filter; }
+                }
+                let count = self.history.items.iter().filter(|i| self.history_filter.is_none_or(|video| video == i.recording)).count();
+                let count = tf(lang, "history.count_label", &[("n", &count.to_string())]);
                 ui.text(count).muted();
                 ui.spacer();
                 if ui
@@ -252,7 +259,7 @@ impl GkShotApp {
                 }
             });
 
-            if self.history.items.is_empty() {
+            if self.history.items.iter().all(|i| self.history_filter.is_some_and(|video| video != i.recording)) {
                 ui.card().w_fill().children(|ui| {
                     ui.text(t(lang, "history.empty")).muted();
                 });
@@ -263,7 +270,9 @@ impl GkShotApp {
             ui.scroll().w_fill().h_fill().children(|ui| {
                 ui.column().w_fill().gap(8).children(|ui| {
                     for (idx, item) in items.iter().enumerate() {
-                        if !self.thumbs.contains_key(&item.path) {
+                        if self.history_filter.is_some_and(|video| video != item.recording) { continue; }
+                        let exists = Path::new(&item.path).is_file();
+                        if !item.recording && !self.thumbs.contains_key(&item.path) {
                             if let Ok(img) = util::load_rgba(Path::new(&item.path)) {
                                 let th = util::thumbnail(&img, 120, 72);
                                 if let Some(bmp) = Bitmap::from_rgba(th.width(), th.height(), th.as_raw().clone()) {
@@ -273,7 +282,11 @@ impl GkShotApp {
                         }
                         ui.key(&item.path, |ui| {
                             ui.row().w_fill().gap(10).items_center().p(8).rounded(10).bordered().bg_surface().children(|ui| {
-                                if let Some(bmp) = self.thumbs.get(&item.path) {
+                                if item.recording {
+                                    if ui.button(t(lang, "history.recording")).w(104.0).outline().icon(IconName::Video).disabled(!exists).clicked() {
+                                        act = Some((HistAct::Edit, idx));
+                                    }
+                                } else if let Some(bmp) = self.thumbs.get(&item.path) {
                                     ui.image(bmp).size(104.0, 64.0);
                                 } else {
                                     ui.text(t(lang, "history.missing")).muted().text_sm();
@@ -282,7 +295,14 @@ impl GkShotApp {
                                     let name = Path::new(&item.path)
                                         .file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                                     ui.text(name).font_medium().truncate();
-                                    ui.text(format!("{} · {}×{} · {}", item.ts, item.w, item.h, util::format_size(item.bytes)))
+                                    let detail = if item.recording {
+                                        let duration = item.duration_ms.map(|ms| {
+                                            let seconds = (ms / 1000.0).round() as u64;
+                                            format!(" · {}:{:02}", seconds / 60, seconds % 60)
+                                        }).unwrap_or_default();
+                                        format!("{} · {}{} · {}{}", item.ts, t(lang, "history.recording"), duration, util::format_size(item.bytes), if exists { "" } else { t(lang, "history.missing_suffix") })
+                                    } else { format!("{} · {}×{} · {}", item.ts, item.w, item.h, util::format_size(item.bytes)) };
+                                    ui.text(detail)
                                         .muted().text_sm();
                                     ui.flow().w_fill().gap(6).children(|ui| {
                                         for (key, action) in [
@@ -290,7 +310,9 @@ impl GkShotApp {
                                             ("common.edit", HistAct::Edit), ("editor.ocr", HistAct::Ocr),
                                             ("common.reveal", HistAct::Reveal), ("common.delete", HistAct::Delete),
                                         ] {
-                                            if ui.button(t(lang, key)).small().outline().clicked() { act = Some((action, idx)); }
+                                            if item.recording && matches!(action, HistAct::Copy | HistAct::Pin | HistAct::Ocr) { continue; }
+                                            let key = if action == HistAct::Delete { "history.remove" } else if item.recording && action == HistAct::Edit { "history.edit_recording" } else { key };
+                                            if ui.button(t(lang, key)).small().outline().disabled(!exists && action != HistAct::Delete).clicked() { act = Some((action, idx)); }
                                         }
                                     });
                                 });
@@ -334,6 +356,12 @@ impl GkShotApp {
             }
             HistAct::Edit => {
                 if let Some(item) = self.history.items.get(idx).cloned() {
+                    if item.recording {
+                        if let Err(error) = crate::studio::open_recording(Path::new(&item.path), self.lang) {
+                            self.error_toast("toast.failed", &error);
+                        }
+                        return;
+                    }
                     match util::load_rgba(Path::new(&item.path)) {
                         Ok(img) => {
                             let title = Path::new(&item.path)
