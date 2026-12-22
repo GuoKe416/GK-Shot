@@ -1,0 +1,29 @@
+[
+  {
+    "name": "mixed-small",
+    "expected": "截图后可直接钉在屏幕上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before": "戡 認 后 可 直 接 訂 在 屏 莓 上\n帙 理 设 首 与 文 字 识 别\nGK-Shot 2025 OCR test",
+    "error": "",
+    "after": "截图后可直接钉在屏蒋上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before_errors": 9,
+    "after_errors": 1
+  },
+  {
+    "name": "mixed-dark",
+    "expected": "截图后可直接钉在屏幕上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before": "截 認 后 可 直 接 钉 在 上\n快 犀 设 凿 与 文 字 讠 只 别\nGK-Shot 2026 OCR test",
+    "error": "",
+    "after": "截图后可直接钉在屏幕上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before_errors": 8,
+    "after_errors": 0
+  },
+  {
+    "name": "mixed-low-contrast",
+    "expected": "截图后可直接钉在屏幕上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before": "截 图 后 可 直 接 钅 J 在 器 草 上\nGK-Shot 2026 OCR test",
+    "error": "",
+    "after": "截图后可直接钉在屏幕上\n快捷键设置与文字识别\nGK-Shot 2026 OCR test",
+    "before_errors": 14,
+    "after_errors": 0
+  }
+]

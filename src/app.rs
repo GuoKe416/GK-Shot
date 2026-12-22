@@ -1,0 +1,1477 @@
+//! Application state and CPUI wiring: windows, shortcuts, tray, channels and actions.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use cpui::{
+    App, AppControl, Bitmap, Color, Frame, Key, Options, Rect, Shortcut, Ui, Waker, Window,
+};
+use cpui_desktop::{
+    Event as GlobalEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu,
+};
+use image::RgbaImage;
+
+use crate::capture;
+use crate::clipboard;
+use crate::config::{set_autostart, Action, AppConfig, Lang};
+use crate::editor::{Editor, EditorCmd, KeyAction};
+use crate::history::History;
+use crate::i18n::{t, tf};
+use crate::input::UiInput;
+use crate::longshot::{Direction, StitchResult, Stitcher};
+use crate::ocr::{self, OcrMsg};
+use crate::overlay::{OverlayMode, OverlayOutcome};
+use crate::pin::{PinCmd, PinWindow};
+use crate::qr;
+use crate::recorder::{self, RecMsg, Recording};
+use crate::shortcut;
+use crate::theme::{self, NoticeKind};
+use crate::util::{self, Pt, RectPx};
+
+pub const APP_ID: &str = "com.gk-shot.app";
+pub const TAG_OVERLAY: u32 = 0x4F56_0001;
+pub const TAG_EDITOR: u32 = 0x4544_0001;
+const TAG_PIN_MASK: u32 = 0xF000_0000;
+const TAG_PIN_BASE: u32 = 0x1000_0000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Capture,
+    Studio,
+    History,
+    Hotkeys,
+    Settings,
+}
+
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub id: u64,
+    pub text: String,
+    pub kind: NoticeKind,
+    pub until: Instant,
+}
+
+pub struct PendingOcr {
+    pub rx: Receiver<OcrMsg>,
+    pub started: Instant,
+}
+
+pub struct OcrDialogState {
+    pub text: String,
+}
+
+pub struct EditorWindow {
+    pub uid: u64,
+    pub window: Window,
+    pub title: String,
+    pub editor: Editor,
+    pub origin: (f32, f32),
+    pub k: f32,
+    pub focus_pending: bool,
+}
+
+pub struct LongShotState {
+    pub rect: RectPx,
+    pub stitcher: Stitcher,
+    pub last_sample: Instant,
+    pub auto_scroll: bool,
+    pub last_scroll: Instant,
+    pub stalled: bool,
+    pub interval_ms: u64,
+    pub step: i32,
+    pub done: bool,
+    pub cancel: bool,
+}
+
+pub fn ocr_window() -> Window {
+    Window::named("gk-shot-ocr")
+}
+pub fn longshot_window() -> Window {
+    Window::named("gk-shot-longshot")
+}
+pub fn record_window() -> Window {
+    Window::named("gk-shot-record")
+}
+pub fn editor_window(uid: u64) -> Window {
+    Window::named(("gk-shot-editor", uid))
+}
+
+/// Window operations shared by `AppControl` (background events) and `Ui` (button clicks).
+pub trait WinHost {
+    fn open_window(&mut self, window: Window, options: Options);
+    fn close_window(&mut self, window: Window);
+    fn focus_window(&mut self, window: Window);
+    fn quit(&mut self);
+}
+
+impl WinHost for AppControl<'_> {
+    fn open_window(&mut self, window: Window, options: Options) {
+        AppControl::open_window(self, window, options);
+    }
+    fn close_window(&mut self, window: Window) {
+        AppControl::close_window(self, window);
+    }
+    fn focus_window(&mut self, window: Window) {
+        AppControl::focus_window(self, window);
+    }
+    fn quit(&mut self) {
+        AppControl::quit(self);
+    }
+}
+
+impl WinHost for Ui<'_> {
+    fn open_window(&mut self, window: Window, options: Options) {
+        Ui::open_window(self, window, options);
+    }
+    fn close_window(&mut self, _window: Window) {
+        Ui::close_window(self);
+    }
+    fn focus_window(&mut self, _window: Window) {
+        Ui::focus_window(self);
+    }
+    fn quit(&mut self) {
+        Ui::quit(self);
+    }
+}
+
+pub struct GkShotApp {
+    pub cfg: AppConfig,
+    pub lang: Lang,
+    pub tab: Tab,
+    pub history: History,
+    pub thumbs: HashMap<String, Bitmap>,
+    pub toasts: Vec<Toast>,
+    next_toast_id: u64,
+    pub overlay: Option<crate::overlay::CaptureOverlay>,
+    pub pins: Vec<PinWindow>,
+    next_pin_id: u64,
+    pub editor_win: Option<EditorWindow>,
+    next_editor_id: u64,
+    pub ocr_dialog: Option<OcrDialogState>,
+    ocr_pending: Vec<PendingOcr>,
+    pub longshot: Option<LongShotState>,
+    pub recording: Option<Recording>,
+    rec_tx: Sender<RecMsg>,
+    rec_rx: Receiver<RecMsg>,
+    rec_encoding: Option<PathBuf>,
+    shortcuts: Option<GlobalShortcuts>,
+    shortcut_map: HashMap<Shortcut, Action>,
+    tray: Option<Tray>,
+    instance: Option<SingleInstance>,
+    bg_started: bool,
+    pub pending_actions: Vec<Action>,
+    pub hotkey_capture: Option<Action>,
+    pub hotkey_draft: String,
+    pub hotkey_listening: bool,
+    pub hotkey_error: Option<String>,
+    main_open: bool,
+    quitting: bool,
+    /// Whether the most recent tray menu language matches the current UI language.
+    tray_lang: Lang,
+}
+
+impl GkShotApp {
+    pub fn new(instance: SingleInstance) -> Self {
+        let cfg = AppConfig::load();
+        let lang = cfg.lang;
+        let history = History::load();
+        let (rec_tx, rec_rx) = channel();
+        let shortcuts = GlobalShortcuts::new(APP_ID).ok();
+        let mut app = Self {
+            cfg,
+            lang,
+            tab: Tab::Capture,
+            history,
+            thumbs: HashMap::new(),
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            overlay: None,
+            pins: Vec::new(),
+            next_pin_id: 0,
+            editor_win: None,
+            next_editor_id: 0,
+            ocr_dialog: None,
+            ocr_pending: Vec::new(),
+            longshot: None,
+            recording: None,
+            rec_tx,
+            rec_rx,
+            rec_encoding: None,
+            shortcuts,
+            shortcut_map: HashMap::new(),
+            tray: None,
+            instance: Some(instance),
+            bg_started: false,
+            pending_actions: Vec::new(),
+            hotkey_capture: None,
+            hotkey_draft: String::new(),
+            hotkey_listening: false,
+            hotkey_error: None,
+            main_open: true,
+            quitting: false,
+            tray_lang: Lang::Zh,
+        };
+        app.setup_shortcuts();
+        app.setup_tray();
+        if app.cfg.auto_start {
+            let _ = set_autostart(true);
+        }
+        if app.cfg.first_run {
+            app.cfg.first_run = false;
+            app.cfg.save();
+        }
+        app
+    }
+
+    // -----------------------------------------------------------------------
+    // Toasts
+    // -----------------------------------------------------------------------
+
+    pub fn toast(&mut self, text: impl Into<String>, kind: NoticeKind) {
+        self.next_toast_id += 1;
+        self.toasts.push(Toast {
+            id: self.next_toast_id,
+            text: text.into(),
+            kind,
+            until: Instant::now() + Duration::from_secs(4),
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn error_toast(&mut self, key: &str, err: &str) {
+        let msg = tf(self.lang, key, &[("err", err)]);
+        self.toast(msg, NoticeKind::Err);
+    }
+
+    fn system_scale() -> f32 {
+        capture::system_scale().max(0.5)
+    }
+
+    // -----------------------------------------------------------------------
+    // Global shortcuts + tray
+    // -----------------------------------------------------------------------
+
+    /// Register additions first, so a failed edit cannot disable working shortcuts.
+    fn install_hotkeys(&mut self, config: &crate::config::HotkeyConfig) -> Result<(), String> {
+        let bindings = shortcut::bindings(config)
+            .map_err(|e| format!("{}: {e}", t(self.lang, "hotkeys.invalid")))?;
+        #[cfg(windows)]
+        if bindings.iter().any(|(sc, _)| sc.mods.cmd) {
+            return Err(t(self.lang, "hotkeys.unsupported_win").to_string());
+        }
+        let gs = self.shortcuts.as_ref().ok_or_else(|| t(self.lang, "hotkeys.failed").to_string())?;
+        let mut added = Vec::new();
+        for &(sc, action) in &bindings {
+            if !self.shortcut_map.contains_key(&sc) {
+                if let Err(e) = gs.register(sc, action.key()) {
+                    for sc in added { gs.unregister(sc); }
+                    return Err(format!("{}: {} ({e})", t(self.lang, "hotkeys.failed"), shortcut::display(&sc)));
+                }
+                added.push(sc);
+            }
+        }
+        for sc in self.shortcut_map.keys() {
+            if !bindings.iter().any(|(new, _)| new == sc) {
+                gs.unregister(*sc);
+            }
+        }
+        self.shortcut_map = bindings.into_iter().collect();
+        Ok(())
+    }
+
+    pub fn setup_shortcuts(&mut self) -> bool {
+        let config = self.cfg.hotkeys.clone();
+        match self.install_hotkeys(&config) {
+            Ok(()) => { self.hotkey_error = None; true }
+            Err(msg) => {
+                // Startup or a cancelled recording can encounter one occupied combination.
+                // Keep the other actions available while reporting the conflict.
+                if self.shortcut_map.is_empty() {
+                    if let Some(gs) = &self.shortcuts {
+                        for action in Action::ALL {
+                            if let Ok(sc) = shortcut::parse(config.get(action)) {
+                                if gs.register(sc, action.key()).is_ok() {
+                                    self.shortcut_map.insert(sc, action);
+                                }
+                            }
+                        }
+                    }
+                }
+                util::debug_log(&format!("hotkeys: {msg}"));
+                self.hotkey_error = Some(msg.clone());
+                self.toast(msg, NoticeKind::Err);
+                false
+            }
+        }
+    }
+
+    pub fn begin_hotkey_capture(&mut self, action: Action) {
+        self.hotkey_capture = Some(action);
+        self.hotkey_draft.clear();
+        self.hotkey_error = None;
+        self.hotkey_listening = true;
+        // Release registered combinations too, so they can be recorded without firing actions.
+        if let Some(gs) = &self.shortcuts {
+            for sc in self.shortcut_map.keys() { gs.unregister(*sc); }
+            let _ = gs.events().count();
+        }
+        self.shortcut_map.clear();
+    }
+
+    pub fn cancel_hotkey_capture(&mut self) {
+        self.hotkey_capture = None;
+        self.hotkey_draft.clear();
+        self.hotkey_listening = false;
+        self.setup_shortcuts();
+    }
+
+    pub fn save_hotkey_capture(&mut self) {
+        let Some(action) = self.hotkey_capture else { return };
+        let mut candidate = self.cfg.hotkeys.clone();
+        candidate.set(action, &self.hotkey_draft);
+        match self.install_hotkeys(&candidate) {
+            Ok(()) => {
+                self.cfg.hotkeys = candidate;
+                self.cfg.save();
+                self.hotkey_capture = None;
+                self.hotkey_listening = false;
+                self.hotkey_error = None;
+                self.toast(t(self.lang, "hotkeys.saved"), NoticeKind::Ok);
+            }
+            Err(msg) => self.hotkey_error = Some(msg),
+        }
+    }
+
+    pub fn reset_hotkeys(&mut self) {
+        if self.hotkey_capture.is_some() { self.cancel_hotkey_capture(); }
+        let config = crate::config::HotkeyConfig::default();
+        match self.install_hotkeys(&config) {
+            Ok(()) => {
+                self.cfg.hotkeys = config;
+                self.cfg.save();
+                self.hotkey_error = None;
+                self.toast(t(self.lang, "hotkeys.reset"), NoticeKind::Ok);
+            }
+            Err(msg) => self.hotkey_error = Some(msg),
+        }
+    }
+
+    fn tray_menu(&self) -> TrayMenu {
+        let lang = self.lang;
+        TrayMenu::new()
+            .item(TrayItem::new("screenshot", t(lang, "tray.screenshot")))
+            .item(TrayItem::new("pin", t(lang, "tray.pin")))
+            .item(TrayItem::new("longshot", t(lang, "tray.longshot")))
+            .item(TrayItem::new("record", t(lang, "tray.record")))
+            .item(TrayItem::new("ocr", t(lang, "tray.ocr")))
+            .separator()
+            .item(TrayItem::new("main", t(lang, "tray.main")))
+            .item(TrayItem::new("untrap", t(lang, "pin.restore")))
+            .separator()
+            .item(TrayItem::new("quit", t(lang, "tray.quit")))
+    }
+
+    fn setup_tray(&mut self) {
+        let rgba = crate::icon::render_icon(64, [0x2F, 0x6B, 0xFF]);
+        let Some(bmp) = Bitmap::from_rgba(64, 64, rgba) else { return };
+        match Tray::new(APP_ID, &bmp) {
+            Ok(tray) => {
+                tray.set_tooltip("GK-Shot");
+                tray.set_menu(&self.tray_menu());
+                self.tray = Some(tray);
+                self.tray_lang = self.lang;
+            }
+            Err(e) => eprintln!("[tray] {e}"),
+        }
+    }
+
+    fn refresh_tray_menu(&mut self) {
+        if let Some(tray) = &self.tray {
+            tray.set_menu(&self.tray_menu());
+            self.tray_lang = self.lang;
+        }
+    }
+
+    fn icon_bitmap() -> Bitmap {
+        let rgba = crate::icon::render_icon(64, [0x2F, 0x6B, 0xFF]);
+        Bitmap::from_rgba(64, 64, rgba).expect("valid icon")
+    }
+
+    pub fn main_options() -> Options {
+        Options::new("GK-Shot")
+            .app_id(APP_ID)
+            .size(1080.0, 760.0)
+            .min_size(980.0, 660.0)
+            .decorations(false)
+            .theme(theme::app_theme())
+            .icon(Self::icon_bitmap())
+    }
+
+    pub fn initial_options(&self) -> Options {
+        Self::main_options().visible(!(self.cfg.start_in_tray && self.tray.is_some()))
+    }
+
+    pub fn restore_pin_mouse(&mut self) {
+        for pin in &mut self.pins {
+            pin.click_through = false;
+        }
+        self.toast(t(self.lang, "pin.restored"), NoticeKind::Ok);
+    }
+
+    pub fn launch_studio(&mut self, edit: bool) {
+        if let Err(error) = crate::studio::launch(edit, self.lang) {
+            self.error_toast("toast.failed", &error);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Actions
+    // -----------------------------------------------------------------------
+
+    pub fn dispatch_action(&mut self, action: Action, host: &mut dyn WinHost) {
+        match action {
+            Action::Screenshot => self.open_overlay(host, OverlayMode::Screenshot),
+            Action::PinClipboard => self.pin_clipboard(host),
+            Action::LongShot => self.open_overlay(host, OverlayMode::LongShot),
+            Action::Record => self.launch_studio(false),
+            Action::Ocr => self.open_overlay(host, OverlayMode::Ocr),
+            Action::ColorPicker => self.open_overlay(host, OverlayMode::ColorPicker),
+            Action::Ruler => self.open_overlay(host, OverlayMode::Ruler),
+            Action::MainWindow => self.show_main(host),
+        }
+    }
+
+    pub fn show_main(&mut self, host: &mut dyn WinHost) {
+        if self.main_open {
+            host.focus_window(Window::MAIN);
+        } else {
+            host.open_window(Window::MAIN, Self::main_options());
+            self.main_open = true;
+        }
+    }
+
+    fn open_overlay(&mut self, host: &mut dyn WinHost, mode: OverlayMode) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let info = capture::screen_info();
+        let img = match capture::capture_rect(info.x, info.y, info.w, info.h, false) {
+            Ok(i) => i,
+            Err(e) => {
+                self.error_toast("toast.failed", &e);
+                return;
+            }
+        };
+        let ov = crate::overlay::CaptureOverlay::new(
+            mode,
+            img,
+            (info.x, info.y),
+            info.w.max(1) as u32,
+            info.h.max(1) as u32,
+            info.scale,
+        );
+        let opts = ov.options();
+        self.overlay = Some(ov);
+        host.open_window(crate::overlay::overlay_window(), opts);
+    }
+
+    fn close_overlay(&mut self, host: &mut dyn WinHost) {
+        self.overlay = None;
+        host.close_window(crate::overlay::overlay_window());
+    }
+
+    fn pin_clipboard(&mut self, host: &mut dyn WinHost) {
+        let (cx, cy) = capture::cursor_pos();
+        if let Some(img) = clipboard::read_image() {
+            let pos = (cx - img.width() as i32 / 2, cy - img.height() as i32 / 2);
+            self.add_pin_image(host, img, pos);
+        } else if let Some(text) = clipboard::read_text() {
+            self.add_pin_text(host, text, (cx, cy));
+        } else {
+            self.toast(t(self.lang, "toast.no_clipboard"), NoticeKind::Err);
+        }
+    }
+
+    pub fn add_pin_image(&mut self, host: &mut dyn WinHost, img: RgbaImage, screen_pos: (i32, i32)) {
+        self.next_pin_id += 1;
+        let id = self.next_pin_id;
+        let scale = Self::system_scale();
+        let pin = PinWindow::new_image(id, img, screen_pos, scale, &self.cfg);
+        let opts = pin.options();
+        let window = pin.window;
+        self.pins.push(pin);
+        host.open_window(window, opts);
+    }
+
+    pub fn add_pin_text(&mut self, host: &mut dyn WinHost, text: String, screen_pos: (i32, i32)) {
+        self.next_pin_id += 1;
+        let id = self.next_pin_id;
+        let scale = Self::system_scale();
+        let pin = PinWindow::new_text(id, text, screen_pos, scale, &self.cfg);
+        let opts = pin.options();
+        let window = pin.window;
+        self.pins.push(pin);
+        host.open_window(window, opts);
+    }
+
+    pub fn add_pin_color(&mut self, host: &mut dyn WinHost, color: Color, screen_pos: (i32, i32)) {
+        self.next_pin_id += 1;
+        let id = self.next_pin_id;
+        let scale = Self::system_scale();
+        let pin = PinWindow::new_color(id, color, screen_pos, scale, &self.cfg);
+        let opts = pin.options();
+        let window = pin.window;
+        self.pins.push(pin);
+        host.open_window(window, opts);
+    }
+
+    // -----------------------------------------------------------------------
+    // Image actions
+    // -----------------------------------------------------------------------
+
+    pub fn copy_image_action(&mut self, img: RgbaImage) {
+        match clipboard::copy_image(&img) {
+            Ok(()) => self.toast(t(self.lang, "editor.copied"), NoticeKind::Ok),
+            Err(e) => {
+                let msg = format!("{}: {e}", t(self.lang, "editor.clipboard_fail"));
+                self.toast(msg, NoticeKind::Err);
+            }
+        }
+        if self.cfg.auto_copy && self.cfg.auto_save {
+            self.save_image_action(img, false);
+        }
+    }
+
+    pub fn save_image_action(&mut self, img: RgbaImage, announce: bool) {
+        let dir = self.cfg.save_dir_path();
+        let path = util::unique_path(&dir, "GK-Shot", self.cfg.export_format.ext());
+        match util::save_image(&img, &path, self.cfg.export_format, self.cfg.jpeg_quality) {
+            Ok(()) => {
+                self.history.add(&path, img.width(), img.height());
+                if announce {
+                    let msg = tf(self.lang, "editor.saved", &[("path", &path.display().to_string())]);
+                    self.toast(msg, NoticeKind::Ok);
+                }
+            }
+            Err(e) => self.error_toast("editor.save_fail", &e),
+        }
+    }
+
+    pub fn start_ocr_job(&mut self, img: RgbaImage) {
+        let (tx, rx) = channel();
+        ocr::recognize_async(img, self.cfg.ocr_language.clone(), tx);
+        self.ocr_pending.push(PendingOcr {
+            rx,
+            started: Instant::now(),
+        });
+        self.toast(t(self.lang, "ocr.running"), NoticeKind::Info);
+    }
+
+    pub fn qr_action(&mut self, img: &RgbaImage) {
+        match qr::decode(img) {
+            Ok(text) => {
+                let _ = clipboard::copy_text(&text);
+                let msg = tf(self.lang, "qr.copied", &[("text", &text)]);
+                self.toast(msg, NoticeKind::Ok);
+            }
+            Err(e) => self.toast(e, NoticeKind::Err),
+        }
+    }
+
+    pub fn open_editor_window(&mut self, host: &mut dyn WinHost, img: RgbaImage, title: &str) {
+        self.next_editor_id += 1;
+        let uid = self.next_editor_id;
+        let window = editor_window(uid);
+        let opts = Options::new(format!("GK-Shot — {title}"))
+            .app_id("com.gk-shot.editor")
+            .theme(theme::app_theme())
+            .size(1040.0, 740.0)
+            .min_size(760.0, 520.0)
+            .resizable(true);
+        self.editor_win = Some(EditorWindow {
+            uid,
+            window,
+            title: title.to_string(),
+            editor: Editor::new(img),
+            origin: (0.0, 0.0),
+            k: 1.0,
+            focus_pending: true,
+        });
+        host.open_window(window, opts);
+    }
+
+    // -----------------------------------------------------------------------
+    // Overlay window UI (called from App::ui when the overlay window is active)
+    // -----------------------------------------------------------------------
+
+    fn overlay_ui(&mut self, ui: &mut Ui<'_>) {
+        let lang = self.lang;
+        if self.overlay.is_none() {
+            ui.close_window();
+            return;
+        }
+        let (outcome, toolbar_cmd) = {
+            let ov = self.overlay.as_mut().expect("checked above");
+            ov.lang = lang;
+            let input = UiInput::from_cpui(ui.input());
+            let (ww, wh) = ui.window_size();
+            let mut outcome = ov.handle_input(&input);
+            let mut toolbar_cmd: Option<EditorCmd> = None;
+            ui.stack().size(ww, wh).children(|ui| {
+                ui.custom_area(TAG_OVERLAY, ww, wh).opaque();
+                if ov.phase_is_edit() && ov.editor.is_some() {
+                    let mut at = ov.toolbar_at;
+                    let mut cmds: Vec<EditorCmd> = Vec::new();
+                    ui.floating_panel(&mut at).w(600.0).children(|ui| {
+                        if let Some(ed) = ov.editor.as_mut() {
+                            cmds = ed.toolbar_ui(ui, lang);
+                        }
+                    });
+                    ov.toolbar_at = at;
+                    toolbar_cmd = cmds.into_iter().next();
+                }
+                if let Some(ed) = ov.editor.as_mut() {
+                    if ed.is_editing_text() {
+                        ed.text_popup_ui(ui, lang);
+                    }
+                }
+            });
+            if outcome.is_none() {
+                if let Some(c) = toolbar_cmd {
+                    outcome = Some(OverlayOutcome::Editor(c));
+                }
+            }
+            (outcome, toolbar_cmd)
+        };
+        let _ = toolbar_cmd;
+        if let Some(out) = outcome {
+            self.handle_overlay_outcome(out, ui);
+        } else {
+            ui.request_repaint();
+        }
+    }
+
+    fn handle_overlay_outcome(&mut self, outcome: OverlayOutcome, host: &mut dyn WinHost) {
+        util::debug_log(&format!("app: overlay outcome {outcome:?}"));
+        match outcome {
+            OverlayOutcome::Cancel => {
+                self.close_overlay(host);
+            }
+            OverlayOutcome::Copied(text) => {
+                self.toast(text, NoticeKind::Ok);
+            }
+            OverlayOutcome::ColorPicked { color, screen, pin } => {
+                self.close_overlay(host);
+                if pin {
+                    self.add_pin_color(host, color, screen);
+                } else {
+                    let hex = util::hex_of(&color);
+                    match clipboard::copy_text(&hex) {
+                        Ok(()) => {
+                            let msg = tf(self.lang, "color.copied", &[("hex", &hex)]);
+                            self.toast(msg, NoticeKind::Ok);
+                        }
+                        Err(e) => {
+                            let msg = format!("{}: {e}", t(self.lang, "editor.clipboard_fail"));
+                            self.toast(msg, NoticeKind::Err);
+                        }
+                    }
+                }
+            }
+            OverlayOutcome::LongShot(sel) => {
+                let Some(ov) = self.overlay.take() else { return };
+                host.close_window(crate::overlay::overlay_window());
+                self.start_longshot(ov, sel, host);
+            }
+            OverlayOutcome::Record(sel) => {
+                let Some(ov) = self.overlay.take() else { return };
+                host.close_window(crate::overlay::overlay_window());
+                self.start_recording(ov, sel, host);
+            }
+            OverlayOutcome::Ocr(sel) => {
+                let Some(ov) = self.overlay.take() else { return };
+                host.close_window(crate::overlay::overlay_window());
+                let img = image::imageops::crop_imm(&*ov.image, sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32).to_image();
+                self.start_ocr_job(img);
+            }
+            OverlayOutcome::Editor(cmd) => {
+                let Some(ov) = self.overlay.as_ref() else { return };
+                let Some(sel) = ov.selection() else { return };
+                let Some(ed) = ov.editor.as_ref() else { return };
+                let screen_pos = (ov.origin.0 + sel.x, ov.origin.1 + sel.y);
+                let img = ed.bake();
+                match cmd {
+                    EditorCmd::Copy => {
+                        self.close_overlay(host);
+                        self.copy_image_action(img);
+                    }
+                    EditorCmd::Save => {
+                        self.close_overlay(host);
+                        self.save_image_action(img, true);
+                    }
+                    EditorCmd::Pin => {
+                        self.close_overlay(host);
+                        self.add_pin_image(host, img, screen_pos);
+                    }
+                    EditorCmd::Ocr => {
+                        self.close_overlay(host);
+                        self.start_ocr_job(img);
+                    }
+                    EditorCmd::Qr => {
+                        self.close_overlay(host);
+                        self.qr_action(&img);
+                    }
+                    EditorCmd::Close => {
+                        self.close_overlay(host);
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Long screenshot
+    // -----------------------------------------------------------------------
+
+    fn bar_options(title: &str, app_id: &str, w: f32, h: f32, pos: (i32, i32), scale: f32) -> Options {
+        let s = scale.max(0.5);
+        Options::new(title)
+            .app_id(app_id)
+            .theme(theme::app_theme())
+            .size(w, h)
+            .position(pos.0 as f32 / s, pos.1 as f32 / s)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+    }
+
+    fn start_longshot(&mut self, ov: crate::overlay::CaptureOverlay, sel: RectPx, host: &mut dyn WinHost) {
+        let rect = RectPx::new(ov.origin.0 + sel.x, ov.origin.1 + sel.y, sel.w, sel.h);
+        let base = image::imageops::crop_imm(&*ov.image, sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32).to_image();
+        self.longshot = Some(LongShotState {
+            rect,
+            stitcher: Stitcher::new(Direction::Vertical, base),
+            last_sample: Instant::now() - Duration::from_millis(self.cfg.longshot_interval_ms),
+            auto_scroll: false,
+            last_scroll: Instant::now(),
+            stalled: false,
+            interval_ms: self.cfg.longshot_interval_ms,
+            step: self.cfg.autoscroll_step,
+            done: false,
+            cancel: false,
+        });
+        let scale = Self::system_scale();
+        let screen = capture::screen_info();
+        let (bw, bh) = ((460.0 * scale) as i32, (72.0 * scale) as i32);
+        let (bx, by) = place_bar(rect, (screen.x, screen.y, screen.w, screen.h), bw, bh);
+        host.open_window(
+            longshot_window(),
+            Self::bar_options("GK-Shot Long Shot", "com.gk-shot.longshot", 460.0, 72.0, (bx, by), scale),
+        );
+    }
+
+    fn tick_longshot(&mut self, app: &mut AppControl<'_>) {
+        let Some(ls) = self.longshot.as_mut() else { return };
+        let now = Instant::now();
+        if ls.auto_scroll && now.duration_since(ls.last_scroll) >= Duration::from_millis(ls.interval_ms) {
+            ls.last_scroll = now;
+            let cx = ls.rect.x + ls.rect.w / 2;
+            let cy = ls.rect.y + ls.rect.h / 2;
+            let (ox, oy) = capture::cursor_pos();
+            capture::set_cursor_pos(cx, cy);
+            std::thread::sleep(Duration::from_millis(8));
+            capture::send_wheel(-ls.step);
+            std::thread::sleep(Duration::from_millis(8));
+            capture::set_cursor_pos(ox, oy);
+        }
+        if now.duration_since(ls.last_sample) >= Duration::from_millis(ls.interval_ms) {
+            ls.last_sample = now;
+            if let Ok(frame) = capture::capture_rect(ls.rect.x, ls.rect.y, ls.rect.w, ls.rect.h, false) {
+                if frame.width() == ls.stitcher.acc.width() {
+                    match ls.stitcher.feed(&frame) {
+                        StitchResult::Appended(_) => ls.stalled = false,
+                        StitchResult::NoChange => {}
+                        StitchResult::NoMatch => ls.stalled = true,
+                        StitchResult::Limit => ls.done = true,
+                    }
+                }
+            }
+        }
+        if ls.done || ls.cancel {
+            let ls = self.longshot.take().expect("longshot present");
+            app.close_window(longshot_window());
+            if !ls.cancel {
+                let img = ls.stitcher.image();
+                let title = t(self.lang, "longshot.bar").to_string();
+                self.open_editor_window(app, img, &title);
+            }
+        }
+    }
+
+    fn longshot_ui(&mut self, ui: &mut Ui<'_>) {
+        let lang = self.lang;
+        let Some(ls) = self.longshot.as_mut() else {
+            ui.close_window();
+            return;
+        };
+        let mut toggle_auto = false;
+        let mut finish = false;
+        let mut cancel = false;
+        ui.column().fill().p(10).gap(4).children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(t(lang, "longshot.bar")).font_semibold();
+                let progress = tf(lang, "longshot.progress", &[("h", &ls.stitcher.stitched_len().to_string())]);
+                ui.text(progress).muted();
+                ui.spacer();
+                let auto_label = if ls.auto_scroll {
+                    t(lang, "longshot.auto_stop")
+                } else {
+                    t(lang, "longshot.auto")
+                };
+                if ui.button(auto_label).small().outline().clicked() {
+                    toggle_auto = true;
+                }
+                if ui.button(t(lang, "longshot.stop")).small().primary().clicked() {
+                    finish = true;
+                }
+                if ui.button(t(lang, "common.cancel")).small().ghost().clicked() {
+                    cancel = true;
+                }
+            });
+            let hint = if ls.stalled {
+                t(lang, "longshot.stalled")
+            } else {
+                t(lang, "longshot.hint")
+            };
+            ui.text(hint).muted();
+        });
+        if ui.key_pressed(Key::Escape) {
+            finish = true;
+        }
+        if toggle_auto {
+            ls.auto_scroll = !ls.auto_scroll;
+            ls.last_scroll = Instant::now() - Duration::from_millis(ls.interval_ms);
+        }
+        if finish {
+            ls.done = true;
+        }
+        if cancel {
+            ls.cancel = true;
+        }
+        ui.request_repaint_after(Duration::from_millis(80));
+    }
+
+    // -----------------------------------------------------------------------
+    // GIF recording
+    // -----------------------------------------------------------------------
+
+    fn start_recording(&mut self, ov: crate::overlay::CaptureOverlay, sel: RectPx, host: &mut dyn WinHost) {
+        let rect = RectPx::new(ov.origin.0 + sel.x, ov.origin.1 + sel.y, sel.w, sel.h);
+        self.recording = Some(Recording::new(
+            rect,
+            self.cfg.record_fps,
+            self.cfg.record_max_seconds,
+            self.cfg.gif_max_width,
+            self.cfg.record_cursor,
+        ));
+        let scale = Self::system_scale();
+        let screen = capture::screen_info();
+        let (bw, bh) = ((480.0 * scale) as i32, (60.0 * scale) as i32);
+        let (bx, by) = place_bar(rect, (screen.x, screen.y, screen.w, screen.h), bw, bh);
+        host.open_window(
+            record_window(),
+            Self::bar_options("GK-Shot Record", "com.gk-shot.record", 480.0, 60.0, (bx, by), scale),
+        );
+    }
+
+    fn tick_recording(&mut self, app: &mut AppControl<'_>) {
+        let Some(rec) = self.recording.as_mut() else { return };
+        if let Err(e) = rec.tick() {
+            self.recording = None;
+            app.close_window(record_window());
+            let msg = tf(self.lang, "rec.fail", &[("err", &e)]);
+            self.toast(msg, NoticeKind::Err);
+            return;
+        }
+        if rec.is_full() {
+            self.finish_recording(app);
+        }
+    }
+
+    fn finish_recording(&mut self, host: &mut dyn WinHost) {
+        let Some(rec) = self.recording.take() else { return };
+        util::debug_log(&format!("finish_recording: frames={} -> encoding", rec.frames.len()));
+        host.close_window(record_window());
+        let (frames, fps) = rec.finish();
+        if frames.is_empty() {
+            self.toast("没有录制到任何帧", NoticeKind::Err);
+            return;
+        }
+        let dir = self.cfg.save_dir_path();
+        let path = util::unique_path(&dir, "GK-Shot_rec", "gif");
+        recorder::encode_gif_async(frames, fps, path.clone(), self.rec_tx.clone());
+        self.rec_encoding = Some(path);
+    }
+
+    fn record_ui(&mut self, ui: &mut Ui<'_>) {
+        let lang = self.lang;
+        if self.recording.is_none() {
+            ui.close_window();
+            return;
+        }
+        let mut stop = false;
+        let mut cancel = false;
+        let mut toggle_pause = false;
+        {
+            let rec = self.recording.as_mut().expect("checked above");
+            ui.column().fill().p(8).gap(2).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    let dot = if rec.paused { "⏸" } else { "●" };
+                    ui.text(dot).text_color(if rec.paused {
+                        Color::hex(0xD97706)
+                    } else {
+                        Color::hex(0xDC2626)
+                    });
+                    let elapsed = format!("{:02}:{:02}", (rec.elapsed_secs() as u32) / 60, (rec.elapsed_secs() as u32) % 60);
+                    ui.text(format!("{}  {}", t(lang, "rec.bar"), elapsed)).font_semibold();
+                    ui.text(tf(
+                        lang,
+                        "rec.frames",
+                        &[("n", &rec.frames.len().to_string()), ("sec", &format!("{:.1}", rec.elapsed_secs()))],
+                    ))
+                    .muted();
+                    ui.spacer();
+                    let pause_label = if rec.paused { t(lang, "rec.resume") } else { t(lang, "rec.pause") };
+                    if ui.button(pause_label).small().outline().clicked() {
+                        toggle_pause = true;
+                    }
+                    if ui.button(t(lang, "rec.stop")).small().primary().clicked() {
+                        stop = true;
+                    }
+                    if ui.button(t(lang, "common.cancel")).small().ghost().clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ui.key_pressed(Key::Escape) {
+                stop = true;
+            }
+            if toggle_pause {
+                rec.paused = !rec.paused;
+            }
+        }
+        if cancel {
+            self.recording = None;
+            ui.close_window();
+            return;
+        }
+        if stop {
+            self.finish_recording(ui);
+            return;
+        }
+        ui.request_repaint_after(Duration::from_millis(80));
+    }
+
+    // -----------------------------------------------------------------------
+    // OCR result dialog
+    // -----------------------------------------------------------------------
+
+    fn ocr_ui(&mut self, ui: &mut Ui<'_>) {
+        let lang = self.lang;
+        if self.ocr_dialog.is_none() {
+            ui.close_window();
+            return;
+        }
+        let mut copy = false;
+        let mut pin = false;
+        let mut close = false;
+        {
+            let dlg = self.ocr_dialog.as_mut().expect("checked above");
+            ui.column().fill().p(14).gap(10).children(|ui| {
+                ui.heading(t(lang, "ocr.window"));
+                ui.scroll().w_fill().h_fill().children(|ui| {
+                    ui.textarea(&mut dlg.text).w_fill().h(260.0).mono();
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    if ui.button(t(lang, "ocr.copy")).primary().clicked() {
+                        copy = true;
+                    }
+                    if ui.button(t(lang, "ocr.pin")).outline().clicked() {
+                        pin = true;
+                    }
+                    ui.spacer();
+                    if ui.button(t(lang, "common.close")).ghost().clicked() {
+                        close = true;
+                    }
+                });
+            });
+        }
+        if ui.key_pressed(Key::Escape) {
+            close = true;
+        }
+        if copy {
+            if let Some(dlg) = &self.ocr_dialog {
+                let text = dlg.text.clone();
+                match clipboard::copy_text(&text) {
+                    Ok(()) => self.toast(t(self.lang, "common.copied"), NoticeKind::Ok),
+                    Err(e) => {
+                        let msg = format!("{}: {e}", t(self.lang, "editor.clipboard_fail"));
+                        self.toast(msg, NoticeKind::Err);
+                    }
+                }
+            }
+        }
+        if pin {
+            if let Some(dlg) = self.ocr_dialog.as_ref() {
+                let text = dlg.text.clone();
+                let (cx, cy) = capture::cursor_pos();
+                self.add_pin_text(ui, text, (cx, cy));
+            }
+            close = true;
+        }
+        if close {
+            self.ocr_dialog = None;
+            ui.close_window();
+        } else {
+            ui.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Windowed editor (long screenshots, history edits)
+    // -----------------------------------------------------------------------
+
+    fn editor_ui(&mut self, ui: &mut Ui<'_>) {
+        let lang = self.lang;
+        let Some(mut win) = self.editor_win.take() else {
+            ui.close_window();
+            return;
+        };
+        let mut cmd: Option<EditorCmd> = None;
+        let mut close = false;
+        {
+            let (ww, wh) = ui.window_size();
+            ui.stack().size(ww, wh).children(|ui| {
+                ui.custom_area(TAG_EDITOR, ww, wh).opaque();
+                let input = UiInput::from_cpui(ui.input());
+
+                // Fit the image below the floating toolbar.
+                let margin = 14.0_f32;
+                let top = 168.0_f32;
+                let avail_w = (ww - margin * 2.0).max(50.0);
+                let avail_h = (wh - top - margin).max(50.0);
+                let iw = win.editor.width() as f32;
+                let ih = win.editor.height() as f32;
+                let k = (avail_w / iw).min(avail_h / ih).max(0.02);
+                let origin = (
+                    (ww - iw * k) * 0.5,
+                    top + (avail_h - ih * k) * 0.5,
+                );
+                win.origin = origin;
+                win.k = k;
+
+                let px = input.pointer.map(|(x, y)| Pt::new((x - origin.0) / k, (y - origin.1) / k));
+                let text_active = win.editor.is_editing_text();
+                if !text_active {
+                    win.editor.handle_input(&input, px);
+                    match win.editor.handle_keys(&input) {
+                        KeyAction::Copy => cmd = Some(EditorCmd::Copy),
+                        KeyAction::Save => cmd = Some(EditorCmd::Save),
+                        KeyAction::Pin => cmd = Some(EditorCmd::Pin),
+                        _ => {}
+                    }
+                    if input.key(Key::Escape) {
+                        close = true;
+                    }
+                }
+                if win.editor.is_editing_text() {
+                    win.editor.text_popup_ui(ui, lang);
+                }
+                let mut at = (10.0, 10.0);
+                let mut cmds: Vec<EditorCmd> = Vec::new();
+                let pw = (ww - 20.0).clamp(420.0, 720.0);
+                ui.floating_panel(&mut at).w(pw).children(|ui| {
+                    cmds = win.editor.toolbar_ui(ui, lang);
+                });
+                if let Some(c) = cmds.into_iter().next() {
+                    cmd = Some(c);
+                }
+                ui.request_repaint();
+            });
+        }
+        if let Some(c) = cmd {
+            match c {
+                EditorCmd::Copy => {
+                    let img = win.editor.bake();
+                    self.copy_image_action(img);
+                }
+                EditorCmd::Save => {
+                    let img = win.editor.bake();
+                    self.save_image_action(img, true);
+                }
+                EditorCmd::Pin => {
+                    let img = win.editor.bake();
+                    let (cx, cy) = capture::cursor_pos();
+                    let pos = (cx - img.width() as i32 / 2, cy - img.height() as i32 / 2);
+                    self.add_pin_image(ui, img, pos);
+                }
+                EditorCmd::Ocr => {
+                    let img = win.editor.bake();
+                    self.start_ocr_job(img);
+                }
+                EditorCmd::Qr => {
+                    let img = win.editor.bake();
+                    self.qr_action(&img);
+                }
+                EditorCmd::Close => close = true,
+            }
+        }
+        if close {
+            ui.close_window();
+        } else {
+            self.editor_win = Some(win);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Pin windows
+    // -----------------------------------------------------------------------
+
+    fn pin_ui(&mut self, ui: &mut Ui<'_>, idx: usize) {
+        let lang = self.lang;
+        if idx >= self.pins.len() {
+            ui.close_window();
+            return;
+        }
+        let mut pin = self.pins.remove(idx);
+        let cmd = pin.ui(ui, lang);
+        let close = match cmd {
+            Some(c) => self.apply_pin_cmd(&mut pin, c),
+            None => false,
+        };
+        if close {
+            ui.close_window();
+        } else {
+            self.pins.insert(idx, pin);
+        }
+    }
+
+    fn apply_pin_cmd(&mut self, pin: &mut PinWindow, cmd: PinCmd) -> bool {
+        match cmd {
+            PinCmd::CopyImage => {
+                self.copy_image_action(pin.image.clone());
+                false
+            }
+            PinCmd::CopyText(text) => {
+                match clipboard::copy_text(&text) {
+                    Ok(()) => self.toast(t(self.lang, "common.copied"), NoticeKind::Ok),
+                    Err(e) => {
+                        let msg = format!("{}: {e}", t(self.lang, "editor.clipboard_fail"));
+                        self.toast(msg, NoticeKind::Err);
+                    }
+                }
+                false
+            }
+            PinCmd::CopyHex(hex) => {
+                let _ = clipboard::copy_text(&hex);
+                let msg = tf(self.lang, "color.copied", &[("hex", &hex)]);
+                self.toast(msg, NoticeKind::Ok);
+                false
+            }
+            PinCmd::SaveImage => {
+                self.save_image_action(pin.image.clone(), true);
+                false
+            }
+            PinCmd::Ocr => {
+                self.start_ocr_job(pin.image.clone());
+                false
+            }
+            PinCmd::Qr => {
+                self.qr_action(&pin.image);
+                false
+            }
+            PinCmd::Close => true,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Background events
+    // -----------------------------------------------------------------------
+
+    fn poll_channels(&mut self, app: &mut AppControl<'_>) {
+        // OCR jobs.
+        let mut i = 0;
+        while i < self.ocr_pending.len() {
+            match self.ocr_pending[i].rx.try_recv() {
+                Ok(OcrMsg::Done(res)) => {
+                    self.ocr_pending.remove(i);
+                    match res {
+                        Ok(text) if text.trim().is_empty() => self.toast(t(self.lang, "ocr.empty"), NoticeKind::Err),
+                        Ok(text) => {
+                            self.ocr_dialog = Some(OcrDialogState { text });
+                            if !app.windows().contains(&ocr_window()) {
+                                let opts = Options::new(format!("GK-Shot — {}", t(self.lang, "ocr.window")))
+                                    .app_id("com.gk-shot.ocr")
+                                    .theme(theme::app_theme())
+                                    .size(560.0, 430.0)
+                                    .min_size(440.0, 320.0)
+                                    .resizable(true);
+                                app.open_window(ocr_window(), opts);
+                            } else {
+                                app.focus_window(ocr_window());
+                            }
+                        }
+                        Err(e) => self.error_toast("ocr.fail", &e),
+                    }
+                }
+                Err(TryRecvError::Empty) => {
+                    if self.ocr_pending[i].started.elapsed() > Duration::from_secs(90) {
+                        self.ocr_pending.remove(i);
+                        self.toast(t(self.lang, "ocr.fail").replace("{err}", "timeout"), NoticeKind::Err);
+                    } else {
+                        i += 1;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.ocr_pending.remove(i);
+                }
+            }
+        }
+        // GIF encoding results.
+        loop {
+            match self.rec_rx.try_recv() {
+                Ok(RecMsg::Done(res)) => {
+                    self.rec_encoding = None;
+                    match res {
+                        Ok(done) => {
+                            self.history.add(&done.path, done.w, done.h);
+                            let msg = tf(self.lang, "rec.done", &[("path", &done.path.display().to_string())]);
+                            self.toast(msg, NoticeKind::Ok);
+                        }
+                        Err(e) => self.error_toast("rec.fail", &e),
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let now = Instant::now();
+        self.toasts.retain(|t| t.until > now);
+    }
+
+    fn poll_desktop_events(&mut self, app: &mut AppControl<'_>) {
+        // Tray.
+        let tray_events: Vec<TrayEvent> = self.tray.as_ref().map(|t| t.events().collect()).unwrap_or_default();
+        for ev in tray_events {
+            match ev {
+                TrayEvent::Clicked => self.pending_actions.push(Action::MainWindow),
+                TrayEvent::Menu(id) => match id.as_str() {
+                    "screenshot" => self.pending_actions.push(Action::Screenshot),
+                    "pin" => self.pending_actions.push(Action::PinClipboard),
+                    "longshot" => self.pending_actions.push(Action::LongShot),
+                    "record" => self.pending_actions.push(Action::Record),
+                    "ocr" => self.pending_actions.push(Action::Ocr),
+                    "main" => self.pending_actions.push(Action::MainWindow),
+                    "untrap" => {
+                        self.restore_pin_mouse();
+                    }
+                    "quit" => {
+                        self.quitting = true;
+                        app.quit();
+                        return;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        // Global shortcuts.
+        let pressed: Vec<Shortcut> = self
+            .shortcuts
+            .as_ref()
+            .map(|gs| {
+                gs.events()
+                    .filter_map(|ev| match ev {
+                        GlobalEvent::Pressed(sc) => Some(sc),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sc in pressed {
+            if self.hotkey_listening { continue; }
+            if let Some(a) = self.shortcut_map.get(&sc).copied() {
+                self.pending_actions.push(a);
+            }
+        }
+        // Single-instance activations (a second launch asks us to show the window).
+        let activations = self.instance.as_ref().map(|i| i.activations().count()).unwrap_or(0);
+        if activations > 0 {
+            self.pending_actions.push(Action::MainWindow);
+        }
+    }
+
+    fn run_pending_actions(&mut self, app: &mut AppControl<'_>) {
+        let actions: Vec<Action> = self.pending_actions.drain(..).collect();
+        for a in actions {
+            self.dispatch_action(a, app);
+        }
+    }
+
+    /// Handle hotkey-capture input inside the main window (CPUI raw shortcuts).
+    pub fn poll_hotkey_capture(&mut self, input: &cpui::Input) {
+        if self.hotkey_capture.is_none() { return; }
+        if input.keys.contains(&Key::Escape)
+            || input.shortcuts.iter().any(|s| s.key == cpui::KeyCode::Named(Key::Escape) && !shortcut::has_modifier(s))
+        {
+            self.cancel_hotkey_capture();
+            return;
+        }
+        if !self.hotkey_listening { return; }
+        #[cfg(windows)]
+        {
+            let (cancel, captured) = shortcut::recording_input();
+            if cancel { self.cancel_hotkey_capture(); return; }
+            if let Some(sc) = captured {
+                self.hotkey_draft = shortcut::display(&sc);
+                self.hotkey_listening = false;
+                self.setup_shortcuts();
+                return;
+            }
+        }
+        for sc in &input.shortcuts {
+            let text = shortcut::display(sc);
+            if shortcut::parse(&text).is_ok() {
+                self.hotkey_draft = text;
+                self.hotkey_listening = false;
+                self.setup_shortcuts();
+                return;
+            }
+            self.hotkey_error = Some(t(self.lang, "hotkeys.modifier_hint").to_string());
+        }
+    }
+
+    /// Called from `main_ui` every frame: language-driven tray refresh + toast expiry.
+    pub fn sync_language(&mut self) {
+        if self.tray_lang != self.lang {
+            self.refresh_tray_menu();
+        }
+    }
+}
+
+fn place_bar(rect: RectPx, screen: (i32, i32, i32, i32), bw: i32, bh: i32) -> (i32, i32) {
+    let (sx, sy, sw, sh) = screen;
+    let candidates = [
+        (rect.x + (rect.w - bw) / 2, rect.y - bh - 12),
+        (rect.x + (rect.w - bw) / 2, rect.bottom() + 12),
+        (rect.right() + 12, rect.y),
+        (rect.x - bw - 12, rect.y),
+        (sx + (sw - bw) / 2, sy + 12),
+        (sx + (sw - bw) / 2, sy + sh - bh - 12),
+    ];
+    for (x, y) in candidates {
+        let x = x.clamp(sx + 4, (sx + sw - bw - 4).max(sx));
+        let y = y.clamp(sy + 4, (sy + sh - bh - 4).max(sy));
+        let bar = RectPx::new(x, y, bw, bh);
+        if !bar.intersects(&rect) {
+            return (x, y);
+        }
+    }
+    let x = (sx + (sw - bw) / 2).clamp(sx + 4, (sx + sw - bw - 4).max(sx));
+    (x, sy + 12)
+}
+
+impl App for GkShotApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let window = ui.window();
+        if window == Window::MAIN {
+            self.main_ui(ui);
+        } else if window == crate::overlay::overlay_window() {
+            self.overlay_ui(ui);
+        } else if window == ocr_window() {
+            self.ocr_ui(ui);
+        } else if window == longshot_window() {
+            self.longshot_ui(ui);
+        } else if window == record_window() {
+            self.record_ui(ui);
+        } else if self.editor_win.as_ref().map(|e| e.window) == Some(window) {
+            self.editor_ui(ui);
+        } else if let Some(idx) = self.pins.iter().position(|p| p.window == window) {
+            self.pin_ui(ui, idx);
+        }
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        if tag == TAG_OVERLAY {
+            if let Some(ov) = self.overlay.as_mut() {
+                ov.paint(frame, rect);
+            }
+        } else if tag == TAG_EDITOR {
+            if let Some(win) = self.editor_win.as_mut() {
+                frame.rect(rect, Color::hex(0xEEF1F7));
+                win.editor.paint(frame, win.origin, win.k, frame.bounds());
+                let (w, h) = (win.editor.width() as f32 * win.k, win.editor.height() as f32 * win.k);
+                crate::overlay::stroke_rect_frame(
+                    frame,
+                    Rect::new(win.origin.0, win.origin.1, w, h),
+                    1.0,
+                    Color::hex(0xC5CBD9),
+                    frame.bounds(),
+                );
+            }
+        } else if tag & TAG_PIN_MASK == TAG_PIN_BASE {
+            let id = (tag & !TAG_PIN_MASK) as u64;
+            if let Some(pin) = self.pins.iter_mut().find(|p| p.id == id) {
+                pin.paint(frame, rect);
+            }
+        }
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        // Wire the desktop integrations to wake this event loop.
+        let waker: Waker = app.waker();
+        if let Some(tray) = &self.tray {
+            tray.wake_with(waker.clone());
+        }
+        if let Some(gs) = &self.shortcuts {
+            gs.wake_with(waker.clone());
+        }
+        if let Some(inst) = &self.instance {
+            inst.wake_with(waker.clone());
+        }
+        if !self.bg_started {
+            self.bg_started = true;
+            let w = waker.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(50));
+                w.wake();
+            });
+        }
+
+        self.poll_desktop_events(app);
+        self.poll_channels(app);
+        self.tick_longshot(app);
+        self.tick_recording(app);
+
+        // Without a tray window policy: if "close to tray" is off and nothing is open, quit.
+        if !self.cfg.close_to_tray && !self.main_open && app.windows().is_empty() {
+            app.quit();
+            return;
+        }
+
+        self.run_pending_actions(app);
+    }
+
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window == Window::MAIN {
+            if self.hotkey_capture.is_some() { self.cancel_hotkey_capture(); }
+            self.main_open = false;
+        }
+        true
+    }
+}

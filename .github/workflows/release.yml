@@ -1,0 +1,44 @@
+name: Windows build and release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test Rust application
+        run: cargo test --locked
+      - name: Build complete application
+        shell: pwsh
+        run: ./tools/build.ps1
+      - name: Package
+        shell: pwsh
+        run: ./tools/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GK-Shot-Windows-x64
+          path: target/packages/*
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output 'Release already published; this build is available as a workflow artifact.'
+          } else {
+            gh release create $env:GITHUB_REF_NAME target/packages/* --title "GK-Shot $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+            if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
+          }
