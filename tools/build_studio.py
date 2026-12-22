@@ -55,6 +55,9 @@ if not (source/".gk-customized").exists():
     run([sys.executable,root/"tools/customize_studio.py",source])
 
 # Update existing source caches as well as fresh builds.
+from patch_studio_captions import patch_studio_captions
+patch_studio_captions(source)
+
 version = (root / "Cargo.toml").read_text(encoding="utf-8").split('version = "', 1)[1].split('"', 1)[0]
 for name in ("package.json", "package-lock.json"):
     package_file = source / name
