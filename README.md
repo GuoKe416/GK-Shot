@@ -1,90 +1,134 @@
-# GK-Shot
+<p align="center">
+  <img src="docs/banner.jpg" alt="GK-Shot — 截下画面，讲清重点。" width="100%">
+</p>
 
-由 **GuoKe** 开发的 Windows 截图、钉图、离线文字识别与智能录屏编辑工具。
+<p align="center">
+  <strong>Windows 截图与录屏工具，支持贴图置顶、离线中英文 OCR 和智能缩放剪辑。</strong>
+</p>
 
-![主窗口](docs/screenshot-main.png)
+<p align="center">
+  <a href="https://github.com/GuoKe416/GK-Shot/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/GuoKe416/GK-Shot?style=flat-square&amp;label=Release&amp;color=137866"></a>
+  <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2463B3?style=flat-square">
+  <a href="https://github.com/GuoKe416/GK-Shot/releases"><img alt="累计下载次数" src="https://img.shields.io/github/downloads/GuoKe416/GK-Shot/total?style=flat-square&amp;label=Downloads&amp;color=137866"></a>
+  <a href="https://github.com/GuoKe416/GK-Shot/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/GuoKe416/GK-Shot?style=flat-square&amp;label=Stars&amp;color=E0A034"></a>
+</p>
 
-## v0.0.1
+<p align="center">
+  <a href="https://github.com/GuoKe416/GK-Shot/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="#上手指南">上手指南</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="https://github.com/GuoKe416/GK-Shot/issues">反馈问题</a>
+</p>
 
-**一份完整的 Windows x64 包。** 截图主程序与工作室桌面窗口均由 Rust 驱动。工作室使用系统 WebView2 显示多轨编辑器，项目与录制服务使用包内 Node.js 运行。无需安装 Node.js 或另装录屏插件。
+![GK-Shot 录屏工作室：编辑路线演示，时间线上可见两个不同倍率的缩放片段](docs/screenshot-editor.png)
 
-- 顶部导航、下方内容区，包含截图、录屏工作室、历史、快捷键和设置。
-- 全新 G 字标、无边框窗口和自定义最小化、最大化、关闭按钮；支持启动后自动最小化到托盘。
-- 点击快捷键按钮录入新组合，预览后保存；检测重复和系统占用，失败时保留原组合。Esc 或切换页面取消修改。
-- 截图框选后点击 **钉在屏幕**，或按 **Shift+Enter / Ctrl+T**，立即生成置顶贴图。贴图可拖动、缩放、旋转、调节透明度。
-- 所有设置滑条显示实时数值与单位。
-- 默认使用随软件打包的 **RapidOCR / PP-OCRv4** 本地识别模型；低置信度图片会尝试放大、对比度和深色背景增强。长图按重叠区域分块识别。未找到引擎或指定其他系统语言时，使用 Windows OCR。
-- 窗口右下角显示版本号和开发者 GuoKe。
-- 贴图开启鼠标穿透后，从主窗口点击 **恢复贴图操作**，或右键托盘选择 **恢复所有贴图鼠标操作**，即可关闭穿透并保留位置、缩放。
-- 录屏工作室支持屏幕/窗口录制，系统声音、麦克风、摄像头分别开关与配置；录制后自动进入视频编辑器。
-- 「快捷键」页可分别修改打开工作室、开始/停止录屏、暂停/继续录屏的全局组合键。
-- 历史页显示截图和录屏，支持分类筛选、打开已有剪辑项目、定位文件；移除记录保留原文件，重启后也不会重新出现。现有默认目录及当前自定义目录中的录屏会自动补入。
-- 根据光标操作生成智能缩放，支持时间线调整、多轨剪辑、变速、标注、字幕、背景、圆角、阴影、摄像头画中画、光标效果及 MP4/GIF 导出。
+## 上手指南
 
-![录屏工作室](docs/screenshot-studio.png)
+1. 打开 [最新 Release](https://github.com/GuoKe416/GK-Shot/releases/latest)，在 **Assets** 中下载文件名以 `windows-x64.7z` 结尾的完整包。`Source code` 是源码，不能直接运行。
+2. 将压缩包完整解压到一个新目录，保留 `ocr` 和 `studio` 文件夹，双击 **`GK-Shot.exe`**。无需单独安装 Node.js 或 Python。
+3. 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> 框选屏幕。按 <kbd>Enter</kbd> 复制，或按 <kbd>Shift</kbd> + <kbd>Enter</kbd> 将截图钉在屏幕上。
 
-## 运行
+> 录屏工作室使用系统的 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)。若系统缺少该组件，请安装常青版（Evergreen）。中英文 OCR 模型随包提供；首次生成视频字幕时需联网下载语音模型。
 
-将 `.7z` 完整解压到新目录，打开 `GK-Shot.exe`；源码构建后位于 `target/windows-x64/GK-Shot.exe`。请保留旁边的 **ocr**（识别引擎和模型）与 **studio**（录屏编辑器）文件夹及许可文件。用户无需安装 Python。OCR 在本地运行，首次生成视频字幕需要下载语音模型。工作室需要 Microsoft Edge WebView2 Runtime；缺少时请安装微软官方常青版运行时。升级前退出旧程序，建议解压到新目录，避免残留旧版浏览器文件。旧项目、历史和录制设置仍从原用户目录读取；编辑器主题等网页本地偏好可能需重设。
+## 截图与识字
 
-- 配置：`%APPDATA%\GK-Shot\config.json`
-- 历史索引：`%APPDATA%\GK-Shot\history.json`
-- 录屏工作室配置：`%APPDATA%\GK-Shot Studio`
-- 默认图片目录：`图片\GK-Shot`
-- 系统 OCR 备用引擎依赖 Windows 对应语言的 OCR 组件。设置里的语言留空时自动中英文；如需其他语言，填写已安装的语言标签。
+| 场景 | 操作 |
+| --- | --- |
+| 对照两份资料 | 框选参考内容后钉在屏幕上，拖动到合适位置，调整缩放和透明度。需要操作下层窗口时可开启鼠标穿透。 |
+| 提取图片里的文字 | 按 `Ctrl+Alt+O` 框选文字，识别后直接复制或贴为文字。中英文默认由本地 RapidOCR 与 PP-OCRv4 处理。 |
+| 说明操作步骤 | 用箭头、序号、高亮和文字标出重点，用马赛克或模糊遮挡敏感信息。 |
+| 保存长页面 | 按 `Ctrl+Alt+S` 选取滚动区域，连续捕捉并拼接内容。 |
 
-## 默认快捷键
+<details>
+<summary>查看截图主窗口</summary>
 
-| 操作 | 快捷键 |
-|---|---|
-| 截图 | Ctrl+Alt+A |
-| 剪贴板钉图 | Ctrl+Alt+V |
-| 长截图 | Ctrl+Alt+S |
-| 录屏与编辑 | Ctrl+Alt+R |
-| 开始 / 停止录屏 | Ctrl+Alt+F9 |
-| 暂停 / 继续录屏 | Ctrl+Alt+F10 |
-| 截图识字 | Ctrl+Alt+O |
-| 取色器 | Ctrl+Alt+C |
-| 屏幕标尺 | Ctrl+Alt+M |
-| 显示主窗口 | Ctrl+Alt+F |
+![截图主窗口与常用工具](docs/screenshot-main.png)
 
-截图选区内：Enter / Ctrl+C 复制，Ctrl+S 保存，Shift+Enter / Ctrl+T 钉图，Esc 取消。
-支持矩形、椭圆、箭头、直线、画笔、荧光笔、文字、序号、马赛克、模糊、裁剪、撤销与重做。
+</details>
 
-录屏快捷键使用工作室当前选择的画面、声音和摄像头设置；尚未选择画面时会提示选择。暂停快捷键在未录制时不执行操作。所有组合键均可在主窗口「快捷键」页点击录入并保存。
+## 录屏与剪辑
 
-![录屏历史](docs/screenshot-history.png)
+1. **选择录制内容。** 按 `Ctrl+Alt+R` 打开工作室，选择显示器或窗口。系统音频、麦克风、摄像头可以分别开关。
+2. **录制演示。** 按 `Ctrl+Alt+F9` 开始录制，按 `Ctrl+Alt+F10` 暂停或继续。再次按 `Ctrl+Alt+F9` 停止并进入编辑器。
+3. **突出关键操作。** 开启自动缩放后，工作室会根据鼠标操作生成缩放片段。可以在时间线上微调焦点、倍率和持续时间，再裁剪、变速或添加字幕与标注。
+4. **导出或继续编辑。** 调整背景、圆角、阴影和摄像头画中画，导出 MP4 或 GIF。之后可在 **历史 → 录屏 → 打开编辑** 回到已有项目。
 
-## 构建
+<details>
+<summary>查看录制设置与录屏历史</summary>
 
-要求 Windows 10/11 x64、Rust 1.89+、Python 3.10+、Node.js 22.22.1 和 npm。首次构建联网下载固定版本的编辑器源码、工作室服务运行时和原生录制组件。Rust 宿主在 `studio-host`；构建时不下载 Electron SDK。
+![选择录制来源，独立配置声音、摄像头和自动缩放](docs/screenshot-studio.png)
+
+![录屏历史中的打开编辑、定位文件及移除记录](docs/screenshot-history.png)
+
+</details>
+
+## 快捷键
+
+在主窗口的 **快捷键** 页，点击要修改的组合键，按下新组合并保存。按 `Esc` 取消录入。若组合键重复或被系统占用，原设置会保留。
+
+| 截图与工具 | 默认快捷键 | 录屏与窗口 | 默认快捷键 |
+| --- | --- | --- | --- |
+| 区域截图 | `Ctrl+Alt+A` | 打开录屏工作室 | `Ctrl+Alt+R` |
+| 剪贴板贴图 | `Ctrl+Alt+V` | 开始 / 停止录屏 | `Ctrl+Alt+F9` |
+| 长截图 | `Ctrl+Alt+S` | 暂停 / 继续录屏 | `Ctrl+Alt+F10` |
+| 截图识字 | `Ctrl+Alt+O` | 显示主窗口 | `Ctrl+Alt+F` |
+| 取色器 | `Ctrl+Alt+C` | 屏幕标尺 | `Ctrl+Alt+M` |
+
+**截图选区内：** `Enter` 或 `Ctrl+C` 复制，`Ctrl+S` 保存，`Shift+Enter` 或 `Ctrl+T` 钉图，`Esc` 取消。
+
+## 常见问题
+
+**贴图开启鼠标穿透后，怎么恢复？**
+
+按 `Ctrl+Alt+F` 打开主窗口，点击右上角的 **恢复贴图操作**，或右键托盘图标，选择 **恢复所有贴图鼠标操作**。贴图的位置和缩放会保留。
+
+**移除历史记录会删除原文件吗？**
+
+不会。移除和清空历史只更新索引。需要找到原文件时，点击该条记录的 **定位文件**。
+
+**如何升级，配置和录屏存在哪里？**
+
+退出旧版后，将新版本解压到新目录。保留原始录屏文件及同目录下的光标、摄像头和会话数据，方便后续编辑。跨版本升级时，编辑器主题等本地偏好可能需要重新设置。
+
+| 内容 | 默认位置 |
+| --- | --- |
+| 截图 | Windows「图片」目录下的 `GK-Shot` 文件夹 |
+| 配置与历史索引 | `%APPDATA%\GK-Shot\config.json`、`%APPDATA%\GK-Shot\history.json` |
+| 录屏原文件 | `%APPDATA%\GK-Shot Studio\recordings`，可在工作室修改 |
+| 剪辑项目 | `%APPDATA%\GK-Shot Studio\projects` |
+
+## 从源码构建
+
+在 Windows x64 上准备 Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK、Python 3.10+、Node.js 22.22.1 和 npm。首次构建会下载并校验固定版本的工作室源码与原生组件。
 
 ```powershell
-# 引擎已经在 assets/ocr 内；需要重新下载时运行：
-powershell -ExecutionPolicy Bypass -File tools/setup_ocr.ps1
-
-# 编译并将程序、模型、说明和许可复制到 target/windows-x64：
-powershell -ExecutionPolicy Bypass -File tools/build.ps1
-
-# 生成 target/release-assets 下的 Windows x64 完整 7z 包及 SHA256：
-powershell -ExecutionPolicy Bypass -File tools/package.ps1
+git clone https://github.com/GuoKe416/GK-Shot.git
+cd GK-Shot
+cargo test --locked
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1
+python tools/check_studio.py
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
-## 验证
+- **运行程序：** `target/windows-x64/GK-Shot.exe`
+- **发布产物：** `target/release-assets/` 下的 `.7z` 完整包与 `SHA256SUMS.txt`
+- **录屏回归：** 在交互式桌面运行 `python tools/check_studio.py --record`，使用专用测试窗口验证录制、历史、缩放与 MP4/GIF 导出。详见 [验证记录](docs/validation.md)。
 
-```powershell
-cargo test
-powershell -ExecutionPolicy Bypass -File tools/e2e_ui.ps1
-cargo run -- --selftest
-powershell -ExecutionPolicy Bypass -File tools/e2e_test.ps1
-powershell -ExecutionPolicy Bypass -File tools/e2e_test_modes.ps1
-python tools/check_studio.py --record
-```
+截图主程序和工作室桌面宿主由 Rust 实现。工作室使用系统 WebView2 展示 React 编辑器，随包提供的 Node.js 服务负责项目管理与原生音视频组件的调用。
 
-界面端到端脚本会模拟鼠标键盘，请在本机桌面且测试窗口保持前台时运行。录屏工作室构建后可用 `python tools/check_studio.py` 核对宿主、引擎完整性和无窗口启动，或在本机用 `python tools/check_studio.py --record` 录制测试窗口并验证 MP4 / GIF 导出。验证结果及未覆盖的设备检查见 `docs/validation.md`。
+## 许可与致谢
 
-OCR 回归样本位于 `tools/fixtures/ocr`，覆盖 12–14px 中英文、深色背景和低对比度。极小或模糊字形仍可能有误识别；涉及数字等重要内容请核对原图。
+由 [GuoKe](https://github.com/GuoKe416) 开发维护。主程序采用 [MITNC-1.0](LICENSE)，包含特定使用限制。第三方组件沿用各自的许可：
 
-## 许可
+- 录屏编辑器基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0)（MIT）。原始许可、第三方声明和构建校验信息位于发行包的 `studio/resources/`。
+- 离线识字使用 RapidOCR 和 PP-OCRv4。详见 [组件来源](assets/ocr/THIRD-PARTY.md) 与 [许可文件](assets/ocr/licenses/)。
 
-主程序许可见 [LICENSE](LICENSE)。录屏工作室基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0) 的 MIT 源码，使用 WebView2、Radix UI 等 React 组件和随包提供的 Node.js 服务引擎，并保留原始许可及第三方声明。构建来源和原生组件校验值见发行包 `studio/resources/GK-STUDIO-BUILD.json`。第三方识别引擎及模型的说明与原始许可位于 `ocr/THIRD-PARTY.md`、`ocr/licenses`；源码中位于 `assets/ocr`。
+## Star 趋势
+
+<a href="https://www.star-history.com/#GuoKe416/GK-Shot&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark">
+    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date" width="100%">
+  </picture>
+</a>
