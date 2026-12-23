@@ -1,6 +1,7 @@
 //! Annotation editor: tools, undo/redo, crop, live preview (software rasterized) and export baking.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use cpui::{Color, Frame, IconName, Key, Rect, Ui};
 use image::RgbaImage;
@@ -28,6 +29,23 @@ pub enum Tool {
 }
 
 impl Tool {
+    fn icon(self) -> IconName {
+        match self {
+            Self::Rect => IconName::WindowMaximize,
+            Self::Ellipse => IconName::Circle,
+            Self::Arrow => IconName::ArrowUpRight,
+            Self::Line => IconName::Minus,
+            Self::Pen => IconName::PenTool,
+            Self::Highlight => IconName::Highlight,
+            Self::Text => IconName::Type,
+            Self::Number => IconName::Hash,
+            Self::Mosaic => IconName::Table,
+            Self::Blur => IconName::Droplet,
+            Self::Crop => IconName::Crop,
+            Self::Eraser => IconName::Eraser,
+        }
+    }
+
     pub const ALL: [Tool; 12] = [
         Tool::Rect,
         Tool::Ellipse,
@@ -189,6 +207,9 @@ pub enum KeyAction {
 }
 
 pub struct Editor {
+    pub scanning: Option<Instant>,
+    pub scan_label: String,
+    pub message: String,
     pub base: Arc<RgbaImage>,
     pub shapes: Vec<Shape>,
     undo: Vec<Snapshot>,
@@ -208,6 +229,9 @@ pub struct Editor {
 impl Editor {
     pub fn new(base: RgbaImage) -> Self {
         Self {
+            scanning: None,
+            scan_label: String::new(),
+            message: String::new(),
             base: Arc::new(base),
             shapes: Vec::new(),
             undo: Vec::new(),
@@ -331,7 +355,7 @@ impl Editor {
             },
             Tool::Ellipse => ShapeKind::Ellipse {
                 rect: RectPx::from_pts(a.start, a.cur),
-                filled: style.filled,
+                filled: false,
             },
             Tool::Arrow => ShapeKind::Arrow { from: a.start, to: a.cur },
             Tool::Line => ShapeKind::Line { from: a.start, to: a.cur },
@@ -467,7 +491,7 @@ impl Editor {
                             } else {
                                 ShapeKind::Ellipse {
                                     rect: r,
-                                    filled: self.style.filled,
+                                    filled: false,
                                 }
                             });
                         }
@@ -681,6 +705,9 @@ impl Editor {
         let img_rect = Rect::new(origin.0, origin.1, w * k, h * k);
         let img = self.preview_image();
         frame.pixels_scaled(img_rect, img.width(), img.height(), img.as_raw(), clip);
+        if let Some(started) = self.scanning {
+            crate::theme::paint_scan(frame, img_rect, started.elapsed().as_secs_f32(), &self.scan_label, clip);
+        }
 
         if let Some(crop) = self.crop_preview {
             let r = Rect::new(
@@ -721,12 +748,25 @@ impl Editor {
         // Row 1: tools.
         ui.flow().w_fill().gap(4).children(|ui| {
             for tool in Tool::ALL {
-                let mut btn = ui.button(t(lang, tool.i18n_key())).small();
+                let mut btn = ui.button(t(lang, tool.i18n_key())).icon(tool.icon()).icon_only()
+                    .tooltip(t(lang, tool.i18n_key())).small().disabled(self.scanning.is_some());
                 btn = if self.tool == tool { btn.primary() } else { btn.ghost() };
                 if btn.clicked() {
                     self.tool = tool;
                     self.crop_preview = None;
                 }
+            }
+            ui.vertical_separator();
+            let qr_icon = crate::theme::qr_icon();
+            for (cmd, key, icon) in [
+                (EditorCmd::Pin, "editor.pin", IconName::Pin),
+                (EditorCmd::Ocr, "editor.ocr", IconName::FileText),
+                (EditorCmd::Translate, "tr.action", IconName::Globe),
+                (EditorCmd::Qr, "editor.qr", IconName::Table),
+            ] {
+                let icon: cpui::IconSource = if cmd == EditorCmd::Qr { (&qr_icon).into() } else { icon.into() };
+                if ui.button(t(lang, key)).icon(icon).icon_only().small().ghost()
+                    .tooltip(t(lang, key)).disabled(self.scanning.is_some()).clicked() { cmds.push(cmd); }
             }
         });
 
@@ -755,29 +795,33 @@ impl Editor {
                 Tool::Text => {
                     ui.text(t(lang, "style.size")).muted();
                     ui.slider(&mut self.style.font_size, 10.0..=72.0).w(120.0);
+                    ui.text(format!("{:.0}", self.style.font_size)).muted();
                 }
                 Tool::Mosaic => {
                     ui.text(t(lang, "style.block")).muted();
                     ui.slider(&mut self.style.mosaic_block, 4..=40).w(100.0);
+                    ui.text(format!("{:.0}", self.style.mosaic_block)).muted();
                 }
                 Tool::Blur => {
                     ui.text(t(lang, "style.radius")).muted();
                     ui.slider(&mut self.style.blur_radius, 2..=30).w(100.0);
+                    ui.text(format!("{:.0}", self.style.blur_radius)).muted();
                 }
                 tool if tool.is_shape() => {
                     ui.text(t(lang, "style.width")).muted();
                     ui.slider(&mut self.style.width, 1.0..=16.0).w(100.0);
-                    if matches!(self.tool, Tool::Rect | Tool::Ellipse) {
+                    ui.text(format!("{:.0}", self.style.width)).muted();
+                    if self.tool == Tool::Rect {
                         ui.checkbox(&mut self.style.filled, t(lang, "style.fill"));
                     }
                 }
                 _ => {}
             }
             ui.vertical_separator();
-            if ui.button(t(lang, "common.undo")).small().ghost().disabled(!self.can_undo()).clicked() {
+            if ui.button(t(lang, "common.undo")).small().ghost().disabled(self.scanning.is_some() || !self.can_undo()).clicked() {
                 self.undo();
             }
-            if ui.button(t(lang, "common.redo")).small().ghost().disabled(!self.can_redo()).clicked() {
+            if ui.button(t(lang, "common.redo")).small().ghost().disabled(self.scanning.is_some() || !self.can_redo()).clicked() {
                 self.redo();
             }
         });
@@ -790,25 +834,13 @@ impl Editor {
             if ui.button(t(lang, "editor.save")).small().outline().clicked() {
                 cmds.push(EditorCmd::Save);
             }
-            if ui.button(t(lang, "editor.pin")).small().primary().icon(IconName::Pin).clicked() {
-                cmds.push(EditorCmd::Pin);
-            }
-            if ui.button(t(lang, "editor.ocr")).small().outline().clicked() {
-                cmds.push(EditorCmd::Ocr);
-            }
-            if ui.button(t(lang, "tr.action")).small().outline().icon(IconName::Globe).clicked() {
-                cmds.push(EditorCmd::Translate);
-            }
-            if ui.button(t(lang, "editor.qr")).small().outline().clicked() {
-                cmds.push(EditorCmd::Qr);
-            }
             ui.spacer();
             if ui.button(t(lang, "common.close")).small().ghost().clicked() {
                 cmds.push(EditorCmd::Close);
             }
         });
 
-        ui.text("Shift + Enter / Ctrl + T").muted().text_size(11.0);
+        ui.text(if self.message.is_empty() { "Esc · Shift + Enter / Ctrl + T" } else { &self.message }).muted().text_size(11.0);
         cmds
     }
 }

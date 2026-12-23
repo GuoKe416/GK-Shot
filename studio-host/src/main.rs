@@ -3,6 +3,7 @@ mod bridge;
 mod desktop;
 mod native;
 mod notes;
+mod keys;
 use bridge::Bridge;
 use cpui_desktop::{
     Acquired, Event as ShortcutEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem,
@@ -134,6 +135,7 @@ fn create(
 fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
+        if env::args().any(|a| a == "--gk-keys") { return; }
         let _ = rfd::MessageDialog::new()
             .set_title(STUDIO)
             .set_description(format!(
@@ -162,6 +164,9 @@ fn run() -> Result<()> {
     let app_id = format!("com.gk-shot.studio.{:x}", h.finish());
     if args.first().is_some_and(|a| a == "--gk-note") {
         return notes::run(&root, &profile, &app_id);
+    }
+    if args.first().is_some_and(|a| a == "--gk-keys") {
+        return keys::run();
     }
     let instance = if gui {
         match SingleInstance::acquire(&app_id)? {

@@ -25,7 +25,7 @@ def verify():
     assert sha(studio / 'runtime/node.exe') == manifest['nodeSHA256']
     for filename, expected in manifest['nativeSHA256'].items():
         assert sha(media / filename) == expected, filename
-    for file in ['GK-Shot.exe', 'ocr/RapidOCR-json.exe', 'studio/service/init.js', 'studio/service/notes.js',
+    for file in ['GK-Shot.exe', 'ocr/RapidOCR-json.exe', 'studio/service/init.js',
                  'studio/service/service.mjs', 'studio/dist/index.html', 'studio/runtime/LICENSE.txt']:
         assert (package / file).is_file(), file
     for filename in ['electron.exe', 'app.asar', 'chrome.dll', 'chrome_100_percent.pak', 'resources.pak']:
@@ -41,7 +41,7 @@ def verify():
 
 def record():
     qa = Path(tempfile.mkdtemp(prefix='record-', dir=root / 'target'))
-    env = {**os.environ, 'GK_SHOT_STUDIO_DATA_DIR':str(qa / 'profile'), 'GK_SHOT_LOCALE':'zh-CN'}
+    env = {**os.environ, 'GK_SHOT_STUDIO_DATA_DIR':str(qa / 'profile'), 'GK_SHOT_LOCALE':'zh-CN', 'GK_SHOT_RECORD_KEYS':'0'}
 
     def invoke(*args):
         result = subprocess.run([exe, *args, '--json'], cwd=studio, env=env, capture_output=True, timeout=120)

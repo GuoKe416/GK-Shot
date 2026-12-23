@@ -25,6 +25,24 @@ pub const SURFACE: Color = Color::hex(0xFFFFFF);
 /// Selection / accent colour for custom painting.
 pub const SELECT: Color = Color::hex(ACCENT);
 
+/// A real task owns its lifetime. The moving band deliberately makes no percentage claim.
+pub fn paint_scan(frame: &mut cpui::Frame<'_>, image: Rect, seconds: f32, label: &str, clip: Rect) {
+    frame.within(clip, |f| f.within(image, |f| {
+        let y = image.y + (seconds * 0.65).fract() * image.h;
+        for row in 0..30 {
+            let distance = row as f32 - 15.0;
+            let alpha = (1.0 - distance.abs() / 16.0) * 0.22;
+            f.rect(Rect::new(image.x, y + distance, image.w, 1.0), Color::hex(0x53D9FF).alpha(alpha));
+        }
+        f.rect(Rect::new(image.x, y, image.w, 1.5), Color::hex(0xA5F3FF).alpha(0.95));
+        let font = cpui::Font::ui(12.0);
+        let width = f.measure(font, label) + 24.0;
+        let badge = Rect::new(image.x + (image.w - width).max(0.0) * 0.5, image.y + 12.0, width, 26.0);
+        f.rounded(badge, 13.0, Color::hex(0x16243A).alpha(0.85));
+        f.text(font, (badge.x + 12.0, badge.y + 18.0), label, Color::hex(0xFFFFFF), image);
+    }));
+}
+
 /// The single app theme: CPUI light theme with our unified light palette and blue accent.
 pub fn app_theme() -> Theme {
     let mut t = Theme::light();
@@ -71,4 +89,20 @@ pub fn paint_logo(p: &mut Painter, size: f32) {
     }
     // Center dot.
     p.rounded(Rect::new(x0 + s * 0.5 - s * 0.09, y0 + s * 0.5 - s * 0.09, s * 0.18, s * 0.18), s * 0.09, white);
+}
+
+/// Three finder squares distinguish the QR action from the mosaic tool.
+pub fn qr_icon() -> cpui::Bitmap {
+    let mut image = image::RgbaImage::new(24,24);
+    for (ox,oy) in [(2,2),(14,2),(2,14)] {
+        for y in 0..8 { for x in 0..8 {
+            if x<2 || y<2 || x>=6 || y>=6 || ((3..5).contains(&x) && (3..5).contains(&y)) {
+                image.put_pixel(ox+x,oy+y,image::Rgba([55,65,81,255]));
+            }
+        }}
+    }
+    for (x,y) in [(14,14),(16,14),(20,14),(14,18),(18,18),(20,20),(16,22)] {
+        for dy in 0..2 {for dx in 0..2 {image.put_pixel(x+dx,y+dy,image::Rgba([55,65,81,255]));}}
+    }
+    cpui::Bitmap::from_rgba(24,24,image.into_raw()).expect("valid icon")
 }

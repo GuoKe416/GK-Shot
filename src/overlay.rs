@@ -164,7 +164,10 @@ impl CaptureOverlay {
             }
             OverlayMode::LongShot => Some(OverlayOutcome::LongShot(sel)),
             OverlayMode::Record => Some(OverlayOutcome::Record(sel)),
-            OverlayMode::Ocr => Some(OverlayOutcome::Ocr(sel)),
+            OverlayMode::Ocr => {
+                self.enter_edit(sel);
+                Some(OverlayOutcome::Ocr(sel))
+            },
             _ => None,
         }
     }
@@ -174,6 +177,8 @@ impl CaptureOverlay {
     // -----------------------------------------------------------------------
 
     pub fn handle_input(&mut self, input: &UiInput) -> Option<OverlayOutcome> {
+        if input.key(Key::Escape) { return Some(OverlayOutcome::Cancel); }
+        if self.editor.as_ref().is_some_and(|ed| ed.scanning.is_some()) { return None; }
         let scale = self.scale.max(0.5);
         let pointer_phys = input.pointer.map(|(x, y)| Pt::new(x * scale, y * scale));
         if pointer_phys.is_some() {
@@ -649,6 +654,16 @@ pub fn overlay_stack(ui: &mut Ui<'_>, w: f32, h: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_exits_selected_text_and_scanning_capture() {
+        for scanning in [false,true] {
+            let mut overlay=CaptureOverlay::new(OverlayMode::Screenshot,RgbaImage::new(400,300),(0,0),400,300,1.0);
+            overlay.enter_edit(RectPx::new(10,10,200,100));
+            if scanning {overlay.editor.as_mut().unwrap().scanning=Some(std::time::Instant::now());}
+            assert!(matches!(overlay.handle_input(&UiInput{keys:vec![Key::Escape],..Default::default()}),Some(OverlayOutcome::Cancel)));
+        }
+    }
 
     #[test]
     fn selected_capture_can_be_pinned_with_shift_enter() {

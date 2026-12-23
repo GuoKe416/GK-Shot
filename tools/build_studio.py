@@ -57,6 +57,8 @@ if not (source/".gk-customized").exists():
 # Update existing source caches as well as fresh builds.
 from patch_studio_captions import patch_studio_captions
 patch_studio_captions(source)
+from patch_studio_workflow import patch_studio_workflow
+patch_studio_workflow(source)
 
 version = (root / "Cargo.toml").read_text(encoding="utf-8").split('version = "', 1)[1].split('"', 1)[0]
 for name in ("package.json", "package-lock.json"):

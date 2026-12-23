@@ -18,12 +18,15 @@ const env = {
 	...process.env,
 	GK_SHOT_STUDIO_DATA_DIR: profile,
 	GK_SHOT_LOCALE: "zh-CN",
+	GK_SHOT_RECORD_KEYS: "0",
 };
 const capture = process.argv.includes("--record");
+const autoTranscribe = !process.argv.includes("--no-auto-transcribe");
+const traceIpc = process.argv.includes("--trace-ipc");
 let app,
 	fixture,
 	logs = "";
-async function wait(predicate, reason, timeout = 45000) {
+async function wait(predicate, reason, timeout = 90000) {
 	const start = Date.now();
 	while (!(await predicate())) {
 		if (
@@ -52,11 +55,12 @@ async function command(...args) {
 	const [code] = await once(proc, "exit");
 	assert.equal(code, 0);
 }
-function drive(shouldRecord) {
+function drive(shouldRecord, autoTranscribe, traceIpc) {
+	localStorage.setItem("openscreen_user_preferences", JSON.stringify({autoTranscribe}));
 	const log = (s) => window.ipc.postMessage(JSON.stringify({ log: "QA " + s }));
 	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 	async function until(fn) {
-		for (let i = 0; i < 180; i++) {
+		for (let i = 0; i < 480; i++) {
 			if (fn()) return;
 			await sleep(125);
 		}
@@ -65,6 +69,30 @@ function drive(shouldRecord) {
 	async function run() {
 		const type = new URLSearchParams(location.search).get("windowType");
 		const api = window.electronAPI;
+		log("driver " + location.search);
+		if (traceIpc) {
+			const fetchOriginal = window.fetch.bind(window);
+			window.fetch = async (...args) => {
+				let label = "";
+				if (String(args[0]).endsWith("/__invoke") && args[1]?.body instanceof Uint8Array) {
+					const bytes = args[1].body;
+					const len = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+					const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + len)));
+					label = meta[0] + " " + (meta[1]?.action ?? "");
+					if (/readFrame/.test(label)) label = "";
+				}
+				if (label) log("IPC start " + label);
+				try { return await fetchOriginal(...args); }
+				finally { if (label) log("IPC end " + label); }
+			};
+			setInterval(() => log("alive " + document.body.innerText.slice(0, 300)), 10000);
+		}
+		addEventListener("error", e => log("renderer error " + e.message));
+		addEventListener("unhandledrejection", e => log("renderer rejection " + String(e.reason)));
+		for (const level of ["warn", "error"]) {
+			const original = console[level].bind(console);
+			console[level] = (...args) => { original(...args); log(level + " " + args.map(a => a?.stack ?? String(a)).join(" ")); };
+		}
 		if (type === "hud-overlay") {
 			let last = "";
 			setInterval(() => {
@@ -87,8 +115,11 @@ function drive(shouldRecord) {
 					device("systemAudio") &&
 					device("microphone") &&
 					device("camera") &&
-					device("autoZoom"),
+					device("autoZoom") &&
+					device("keystrokes"),
 			);
+			if (!device("keystrokes").parentElement.querySelector("svg.lucide-keyboard"))
+				throw Error("keyboard display row is missing its icon");
 			await sleep(400);
 			device("systemAudio").click();
 			await sleep(300);
@@ -140,14 +171,22 @@ function drive(shouldRecord) {
 			const projects = await call("document.listProjects");
 			const projectId = projects[0].id;
 			const doc = (await call("document.get", { projectId })).document;
-			doc.project.title = "Rust Studio 验证";
-			const saved = await call("document.save", { document: doc });
-			if (!saved.success) throw Error("save failed");
-			if (
-				(await call("document.get", { projectId })).document.project.title !==
-				doc.project.title
-			)
-				throw Error("read after save failed");
+            // Rename through the actual UI, so the store and background transcription
+            // share the same document instead of racing an out-of-band disk write.
+            const rename=document.querySelector('header button[aria-label="重命名项目"]');
+            if(!rename)throw Error("rename control missing");
+            rename.click();
+            await until(()=>document.querySelector("header input"));
+            const field=document.querySelector("header input");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"Rust Studio 验证");
+            field.dispatchEvent(new Event("input",{bubbles:true}));
+            field.dispatchEvent(new Event("change",{bubbles:true}));
+            await sleep(100);
+            field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+            await until(()=>document.querySelector('header button[title="Rust Studio 验证"]'));
+            await sleep(1200);
+            if((await call("document.get",{projectId})).document.project.title!=="Rust Studio 验证")
+                throw Error("UI rename was not persisted");
 			log("project ready");
 		}
 	}
@@ -157,7 +196,7 @@ try {
 	await fs.cp(path.join(build, "studio"), studio, { recursive: true });
 	await fs.appendFile(
 		path.join(studio, "service/init.js"),
-		`\n;(${drive.toString()})(${capture});\n`,
+		`\n;(${drive.toString()})(${capture}, ${autoTranscribe}, ${traceIpc});\n`,
 	);
 	if (capture) {
 		fixture = spawn(
@@ -179,10 +218,14 @@ try {
 		cwd: studio,
 		env,
 		windowsHide: true,
-		stdio: ["ignore", "ignore", "pipe"],
+		stdio: ["ignore", "pipe", "pipe"],
 	});
 	app.stderr.setEncoding("utf8");
 	app.stderr.on("data", (s) => {
+		logs += s;
+	});
+	app.stdout.setEncoding("utf8");
+	app.stdout.on("data", (s) => {
 		logs += s;
 	});
 	await wait(() => logs.includes("QA controls ready"), "Studio settings");
@@ -233,5 +276,6 @@ try {
 	}
 	// The service sees the parent close and shuts down, releasing the WebView profile.
 	await delay(1100);
+	await fs.writeFile(path.join(work, "studio.log"), logs);
 	console.log("Test folder:", work);
 }

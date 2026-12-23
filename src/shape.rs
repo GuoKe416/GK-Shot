@@ -281,7 +281,7 @@ fn draw_ellipse(img: &mut RgbaImage, rect: RectPx, width: f32, src: [u8; 4], fil
                 outer
             } else {
                 let inner = (dist + width + 0.5).clamp(0.0, 1.0);
-                outer * (1.0 - inner)
+                outer * inner
             };
             if cov > 0.0 {
                 blend_px(img, x, y, src, cov);
@@ -534,4 +534,18 @@ fn box_blur_rgb(src: &[[u8; 3]], w: usize, h: usize, r: i32) -> Vec<[u8; 3]> {
         }
     }
     out
+}
+
+#[cfg(test)] mod ellipse_tests {
+    use super::*;
+    #[test] fn outline_keeps_center_and_outside_unchanged() {
+        for (w,h) in [(80,60),(110,24)] {
+            let original=image::Rgba([240,248,255,255]);
+            let mut image=RgbaImage::from_pixel(150,100,original);
+            draw_ellipse(&mut image,RectPx::new(10,10,w,h),3.0,[255,0,0,255],false);
+            assert_eq!(*image.get_pixel((10+w/2) as u32,(10+h/2) as u32),original);
+            assert_eq!(*image.get_pixel(1,1),original);
+            assert!(image.pixels().any(|p|p[0]>245 && p[1]<100));
+        }
+    }
 }

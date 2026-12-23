@@ -142,12 +142,5 @@ await esbuild.build({
 	plugins: [plugin],
 });
 fs.copyFileSync(path.join(here, "boot.mjs"), path.join(out, "boot.mjs"));
-await esbuild.build({
-	entryPoints: [path.join(root, "studio-host/notes.jsx")],
-	bundle: true,
-	platform: "browser",
-	target: "chrome110",
-	minify: true,
-	outfile: path.join(out, "notes.js"),
-	nodePaths: [path.join(source, "node_modules")],
-});
+// Notes reuse the pinned Studio's Vite route and its Tiptap/teleprompter UI.
+fs.rmSync(path.join(out, "notes.js"), {force:true});

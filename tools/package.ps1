@@ -15,7 +15,7 @@ $temporary = Join-Path $output ('.build-' + [guid]::NewGuid().ToString('N') + '.
 Push-Location -LiteralPath $tree
 try {
     foreach ($file in 'GK-Shot.exe','ocr\RapidOCR-json.exe','studio\GK-Shot Studio.exe','studio\runtime\node.exe',
-             'studio\service\service.mjs','studio\service\init.js','studio\service\notes.js','studio\dist\index.html',
+             'studio\service\service.mjs','studio\service\init.js','studio\dist\index.html',
              'studio\resources\electron\native\bin\win32-x64\wgc-capture.exe',
              'studio\resources\electron\native\bin\win32-x64\whisper-stt-server.exe',
              'studio\resources\electron\native\bin\win32-x64\compositor_view.node') {

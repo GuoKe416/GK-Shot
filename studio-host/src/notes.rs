@@ -3,6 +3,14 @@ use super::*;
 use std::borrow::Cow;
 use windows_sys::Win32::Foundation::HWND;
 
+fn opacity(hwnd: HWND, percent: u8) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+        SetLayeredWindowAttributes(hwnd, 0, (percent.clamp(20, 100) as f32 * 2.55).round() as u8, LWA_ALPHA);
+    }
+}
+
 fn exclude(hwnd: HWND) -> bool {
     let mut actual = 0;
     unsafe {
@@ -27,12 +35,13 @@ pub fn run(root: &Path, profile: &Path, id: &str) -> Result<()> {
             "GK-Shot · Recording notes"
         })
         .with_visible(false)
+        .with_transparent(true)
         .with_decorations(false)
         .with_undecorated_shadow(true)
         .with_always_on_top(true)
         .with_window_icon(Some(Icon::from_rgba(icon().into_raw(), 64, 64)?))
-        .with_inner_size(LogicalSize::new(420., 510.))
-        .with_min_inner_size(LogicalSize::new(260., 155.))
+        .with_inner_size(LogicalSize::new(520., 510.))
+        .with_min_inner_size(LogicalSize::new(360., 185.))
         .build(&ev)?;
     // Prior to Windows 10 2004 the same flag draws a black rectangle instead.
     let build = windows_build();
@@ -43,21 +52,26 @@ pub fn run(root: &Path, profile: &Path, id: &str) -> Result<()> {
         return Ok(());
     }
     let mut context = WebContext::new(Some(profile.join("NotesWebView")));
-    let js = std::fs::read(root.join("service/notes.js"))?;
-    const URL: &str = "https://notes.localhost/";
+    let dist = root.join("dist").canonicalize()?;
+    const URL: &str = "https://notes.localhost/?showNotes=true";
     let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_transparent(true)
         .with_https_scheme(true).with_url(URL)
         .with_navigation_handler(|s|s==URL)
         .with_new_window_req_handler(|_,_|NewWindowResponse::Deny)
-        .with_initialization_script(format!("window.gkChinese={zh};"))
+        .with_initialization_script(format!("window.electronAPI={{gkLocale:'{}'}};addEventListener('DOMContentLoaded',()=>{{window.ipc.postMessage('opacity:'+(localStorage.getItem('gk-note-opacity')||100));}});", if zh {"zh-CN"}else{"en"}))
         .with_custom_protocol("notes".into(), move |_,req| {
-            let (mime,body):(&str,Cow<'static,[u8]>)=match req.uri().path(){
-                "/notes.js"=>("application/javascript",Cow::Owned(js.clone())),
-                _=>("text/html; charset=utf-8",Cow::Borrowed(include_bytes!("../notes.html"))),
+            let relative = req.uri().path().trim_start_matches('/');
+            let path = dist.join(if relative.is_empty() {"index.html"} else {relative});
+            let body=path.canonicalize().ok().filter(|p|p.starts_with(&dist) && p.is_file()).and_then(|p|std::fs::read(p).ok());
+            let mime=match path.extension().and_then(|s|s.to_str()).unwrap_or("") {
+                "js"=>"application/javascript", "css"=>"text/css", "svg"=>"image/svg+xml",
+                "png"=>"image/png", "jpg"|"jpeg"=>"image/jpeg", "woff2"=>"font/woff2", "woff"=>"font/woff",
+                "ttf"=>"font/ttf", "otf"=>"font/otf", "json"=>"application/json", _=>"text/html; charset=utf-8",
             };
-            wry::http::Response::builder().header("Content-Type",mime)
-                .header("Content-Security-Policy","default-src 'none'; img-src blob:; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'")
-                .body(body).unwrap()
+            wry::http::Response::builder().status(if body.is_some(){200}else{404}).header("Content-Type",mime)
+                .header("Content-Security-Policy","default-src 'none'; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; base-uri 'none'")
+                .body(Cow::Owned(body.unwrap_or_default())).unwrap()
         })
         .with_ipc_handler(move |req| {let _=proxy.send_event(req.body().clone());})
         .build(&window)?;
@@ -89,7 +103,7 @@ pub fn run(root: &Path, profile: &Path, id: &str) -> Result<()> {
                 "ready" => {
                     let _ = view.focus();
                 }
-                _ => {}
+                _ => { if let Some(percent)=action.strip_prefix("opacity:").and_then(|s|s.parse::<u8>().ok()) { opacity(window.hwnd() as _,percent); } }
             },
             _ => {}
         }

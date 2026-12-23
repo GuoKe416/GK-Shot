@@ -40,6 +40,8 @@
 | 说明操作步骤 | 用箭头、序号、高亮和文字标出重点，用马赛克或模糊遮挡敏感信息。 |
 | 保存长页面 | 按 `Ctrl+Alt+S` 选取滚动区域，连续捕捉并拼接内容。 |
 
+截图编辑工具使用图标，悬停可查看功能。识字、图中翻译和二维码处理时，图片上显示扫描光带，窗口保持显示；选区后随时按 `Esc` 退出。文字贴图会按实际字形计算背景留白，悬停时在内容外部右上角显示复制和移除图标。
+
 <details>
 <summary>查看截图主窗口</summary>
 
@@ -64,12 +66,12 @@
 
 ## 录屏与剪辑
 
-**录屏便签**：在主窗口「录屏工作室」点击「录屏便签」，或在工作室录制页点击右上角便签图标。在无边框便签里用左侧工具栏排版，按 `Ctrl+B` 加粗、`Ctrl+1` 设置一级标题、`Ctrl+V` 粘贴图片。按 `Ctrl+Enter` 切换预览并隐藏工具栏。拖动顶部中间的手柄移动便签，点击图钉切换置顶。内容自动保存在本机。Windows 10 2004 及以上版本支持将便签排除在录制画面之外，录屏会显示便签背后的内容。系统不支持时会提示并停止显示便签。
+**录屏笔记**：在主窗口点击「录屏便签」，或点击工作室录制页右上角的笔记图标，打开基于 OpenScreen 的笔记与提词器。支持 Markdown 输入快捷操作、格式工具、`Ctrl+V` 粘贴图片、自动滚动、字号与镜像设置。窗口无边框、默认置顶，顶部可拖动，并可通过滑条或数值设置 20%–100% 透明度。文字与图片自动保存在本机，旧版便签会迁移到新笔记。Windows 10 2004 及以上版本支持将笔记排除在录制画面之外，录屏会显示其背后的内容；系统不支持时会提示并停止显示笔记。
 
-1. **选择录制内容。** 按 `Ctrl+Alt+R` 打开工作室，选择显示器或窗口。系统音频、麦克风、摄像头可以分别开关。
+1. **选择录制内容。** 按 `Ctrl+Alt+R` 打开工作室，选择显示器或窗口。系统音频、麦克风、摄像头和键盘按键显示可以分别开关。按键显示在视频左下角，每条保留 3 秒，最多显示最近 3 条。
 2. **录制演示。** 按 `Ctrl+Alt+F9` 开始录制，按 `Ctrl+Alt+F10` 暂停或继续。再次按 `Ctrl+Alt+F9` 停止并进入编辑器。
-3. **突出关键操作。** 开启自动缩放后，工作室会根据鼠标操作生成缩放片段。可以在时间线上微调焦点、倍率和持续时间，再裁剪、变速或添加字幕与标注。
-4. **导出或继续编辑。** 调整背景、圆角、阴影和摄像头画中画，导出 MP4 或 GIF。之后可在 **历史 → 录屏 → 打开编辑** 回到已有项目。
+3. **突出关键操作。** 开启自动缩放后，工作室会根据鼠标操作生成缩放片段。可以在时间线上微调焦点、倍率和持续时间，再裁剪、设置 0.25–16 倍速或添加字幕与标注。转录进度显示在顶部，可收起详情继续剪辑或最小化窗口；请保持编辑器运行。
+4. **导出或继续编辑。** 调整背景、圆角、阴影和摄像头画中画，设置自定义文件名并导出 MP4 或 GIF。之后可在 **历史 → 录屏 → 打开编辑** 回到已有项目。
 
 <details>
 <summary>查看录制设置与录屏历史</summary>
@@ -159,7 +161,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 <a href="https://www.star-history.com/#GuoKe416/GK-Shot&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark">
-    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.2.2-20261223">
+    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.2.2-20261223" width="100%">
   </picture>
 </a>
