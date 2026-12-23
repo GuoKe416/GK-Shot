@@ -21,8 +21,12 @@ const env = {
 	GK_SHOT_RECORD_KEYS: "0",
 };
 const capture = process.argv.includes("--record");
+const openIndex = process.argv.indexOf("--open-recording");
+const recording = openIndex < 0 ? null : path.resolve(process.argv[openIndex + 1]);
+assert.ok(!(capture && recording), "Use either --record or --open-recording");
 const autoTranscribe = !process.argv.includes("--no-auto-transcribe");
 const traceIpc = process.argv.includes("--trace-ipc");
+env.GK_SHOT_STUDIO_TRACE = traceIpc ? "1" : "0";
 let app,
 	fixture,
 	logs = "";
@@ -57,7 +61,7 @@ async function command(...args) {
 }
 function drive(shouldRecord, autoTranscribe, traceIpc) {
 	localStorage.setItem("openscreen_user_preferences", JSON.stringify({autoTranscribe}));
-	const log = (s) => window.ipc.postMessage(JSON.stringify({ log: "QA " + s }));
+	const log = (s) => window.ipc.postMessage(JSON.stringify({ log: "QA " + s + (traceIpc ? " @" + Date.now() : "") }));
 	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 	async function until(fn) {
 		for (let i = 0; i < 480; i++) {
@@ -71,6 +75,7 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 		const api = window.electronAPI;
 		log("driver " + location.search);
 		if (traceIpc) {
+			new PerformanceObserver(list => { for (const entry of list.getEntries()) if (entry.duration > 100) log("long task " + Math.round(entry.duration) + "ms"); }).observe({type:"longtask", buffered:true});
 			const fetchOriginal = window.fetch.bind(window);
 			window.fetch = async (...args) => {
 				let label = "";
@@ -81,9 +86,10 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 					label = meta[0] + " " + (meta[1]?.action ?? "");
 					if (/readFrame/.test(label)) label = "";
 				}
+				const started = performance.now();
 				if (label) log("IPC start " + label);
 				try { return await fetchOriginal(...args); }
-				finally { if (label) log("IPC end " + label); }
+				finally { if (label) log("IPC end " + label + " " + Math.round(performance.now()-started) + "ms"); }
 			};
 			setInterval(() => log("alive " + document.body.innerText.slice(0, 300)), 10000);
 		}
@@ -158,6 +164,7 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 			}
 		} else {
 			await until(() => document.querySelector('canvas[data-painted="true"]'));
+			log("preview painted " + Date.now());
 			const call = async (action, payload) => {
 				const r = await api.invokeNativeBridge({
 					domain: "aiEdition",
@@ -171,6 +178,7 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 			const projects = await call("document.listProjects");
 			const projectId = projects[0].id;
 			const doc = (await call("document.get", { projectId })).document;
+            assertDocument(doc);
             // Rename through the actual UI, so the store and background transcription
             // share the same document instead of racing an out-of-band disk write.
             const rename=document.querySelector('header button[aria-label="重命名项目"]');
@@ -190,10 +198,20 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 			log("project ready");
 		}
 	}
+	function assertDocument(doc) {
+		if (!doc.assets.length || !doc.timeline.clips.length)
+			throw Error("Imported recording has no media or timeline clip");
+	}
 	run().catch((err) => log("failure " + err));
 }
 try {
 	await fs.cp(path.join(build, "studio"), studio, { recursive: true });
+	// A previous QA copy can be used as the baseline for a timing comparison.
+	// Keep exactly one driver in that copy.
+	const initPath=path.join(studio,"service/init.js");
+	const init=await fs.readFile(initPath,"utf8");
+	const oldDriver=init.indexOf("\n;(function drive(");
+	if(oldDriver>=0) await fs.writeFile(initPath,init.slice(0,oldDriver));
 	await fs.appendFile(
 		path.join(studio, "service/init.js"),
 		`\n;(${drive.toString()})(${capture}, ${autoTranscribe}, ${traceIpc});\n`,
@@ -213,8 +231,9 @@ try {
 		);
 		await delay(2200);
 	}
-	await command("--gk-pause-recording");
-	app = spawn(exe, ["--gk-record"], {
+	if (!recording) await command("--gk-pause-recording");
+	const openedAt = Date.now();
+	app = spawn(exe, recording ? ["--gk-open-recording", recording] : ["--gk-record"], {
 		cwd: studio,
 		env,
 		windowsHide: true,
@@ -228,10 +247,16 @@ try {
 	app.stdout.on("data", (s) => {
 		logs += s;
 	});
-	await wait(() => logs.includes("QA controls ready"), "Studio settings");
-	console.log(
-		"PASS recording UI, audio preferences and native shortcut registration",
-	);
+	if (recording) {
+		await wait(() => logs.includes("QA project ready"), "fixed recording import and project save");
+		const firstFrameMs = Number(logs.match(/QA preview painted (\d+)/)?.[1]) - openedAt;
+		console.log("PASS fixed recording, painted preview, populated timeline and project save; first frame:", firstFrameMs, "ms");
+		const limitIndex = process.argv.indexOf("--max-startup-ms");
+		if (limitIndex >= 0) assert.ok(firstFrameMs < Number(process.argv[limitIndex + 1]), `Editor startup took ${firstFrameMs}ms`);
+	} else {
+		await wait(() => logs.includes("QA controls ready"), "Studio settings");
+		console.log("PASS recording UI, audio preferences and native shortcut registration");
+	}
 	if (capture) {
 		await wait(() => logs.includes("QA fixture selected"), "source selector");
 		await command("--gk-toggle-recording");
@@ -243,11 +268,14 @@ try {
 		await command("--gk-pause-recording");
 		await wait(() => logs.split("QA 暂停录制").length >= 3, "resume");
 		await delay(1450);
+		const stoppedAt = Date.now();
 		await command("--gk-toggle-recording");
 		await wait(
 			() => logs.includes("QA project ready"),
 			"preview and project save",
 		);
+		const paintedAt = Number(logs.match(/QA preview painted (\d+)/)?.[1]);
+		console.log("Stop to painted editor:", paintedAt - stoppedAt, "ms");
 		const receipts = await fs.readdir(path.join(profile, "gk-history"));
 		assert.equal(receipts.length, 1);
 		const file = JSON.parse(

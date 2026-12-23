@@ -366,6 +366,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tile_padding_resize_and_negative_detector_edges_map_back_to_source() {
+        // Windows may downsample the prepared image; source tiles also overlap.
+        let tile=Tile { path:PathBuf::new(),original:PathBuf::new(),origin:(4000,1104),core:(4096,1200,6000,2400),prepared_size:(2048,2048),scale:2. };
+        let word=Word {text:"坐标测试".into(),x:(120.*2.+PAD as f32)/2.,y:(140.*2.+PAD as f32)/2.,w:240./2.,h:40./2.};
+        let doc=assemble(&[tile],vec![TileResult{width:1024.,height:1024.,lines:vec![LineResult{words:vec![word]}]}]);
+        let b=&doc.blocks[0];
+        assert_eq!((b.x,b.y,b.w,b.h),(4120.,1244.,120.,20.));
+    }
+
+    #[test]
     fn preprocessing_flattens_alpha_and_normalizes_dark_background() {
         let img = RgbaImage::from_pixel(40, 20, image::Rgba([0, 0, 0, 0]));
         let (prepared, _) = prepare(&img);

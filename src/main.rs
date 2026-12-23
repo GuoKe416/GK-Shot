@@ -7,6 +7,8 @@ mod clipboard;
 mod config;
 mod editor;
 mod history;
+mod thumbnails;
+mod shell;
 mod http;
 mod update;
 mod translate;

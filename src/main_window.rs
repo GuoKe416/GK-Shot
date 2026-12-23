@@ -281,24 +281,14 @@ impl GkShotApp {
                     for (idx, item) in items.iter().enumerate() {
                         if self.history_filter.is_some_and(|video| video != item.recording) { continue; }
                         let exists = Path::new(&item.path).is_file();
-                        if !item.recording && !self.thumbs.contains_key(&item.path) {
-                            if let Ok(img) = util::load_rgba(Path::new(&item.path)) {
-                                let th = util::thumbnail(&img, 120, 72);
-                                if let Some(bmp) = Bitmap::from_rgba(th.width(), th.height(), th.as_raw().clone()) {
-                                    self.thumbs.insert(item.path.clone(), bmp);
-                                }
-                            }
-                        }
                         ui.key(&item.path, |ui| {
                             ui.row().w_fill().gap(10).items_center().p(8).rounded(10).bordered().bg_surface().children(|ui| {
-                                if item.recording {
-                                    if ui.button(t(lang, "history.recording")).w(104.0).outline().icon(IconName::Video).disabled(!exists).clicked() {
-                                        act = Some((HistAct::Edit, idx));
-                                    }
-                                } else if let Some(bmp) = self.thumbs.get(&item.path) {
+                                if let Some(bmp) = self.thumbs.get(&item.path, item.recording) {
                                     ui.image(bmp).size(104.0, 64.0);
                                 } else {
-                                    ui.text(t(lang, "history.missing")).muted().text_sm();
+                                    ui.column().size(104.0,64.0).items_center().justify_center().children(|ui| {
+                                        ui.icon(if item.recording { IconName::Video } else { IconName::Image });
+                                    });
                                 }
                                 ui.column().w_fill().gap(7).children(|ui| {
                                     let name = Path::new(&item.path)
@@ -397,7 +387,9 @@ impl GkShotApp {
             }
             HistAct::Reveal => {
                 if let Some(item) = self.history.items.get(idx) {
-                    let _ = util::reveal_file(Path::new(&item.path));
+                    if let Err(error) = util::reveal_file(Path::new(&item.path)) {
+                        self.error_toast("toast.failed", &error);
+                    }
                 }
             }
         }

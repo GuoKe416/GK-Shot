@@ -169,6 +169,8 @@ struct Snapshot {
     shapes: Vec<Shape>,
 }
 
+pub struct CopyCheckpoint { snapshot: Snapshot, number_next: u32 }
+
 struct ActiveDraw {
     tool: Tool,
     start: Pt,
@@ -227,6 +229,18 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn copy_checkpoint(&self) -> CopyCheckpoint {
+        CopyCheckpoint { snapshot: Snapshot { base: self.base.clone(), shapes: self.shapes.clone() }, number_next: self.number_next }
+    }
+    pub fn restore_for_copy(&mut self, checkpoint: CopyCheckpoint) {
+        self.base = checkpoint.snapshot.base;
+        self.shapes = checkpoint.snapshot.shapes;
+        self.number_next = checkpoint.number_next;
+        self.active = None;
+        self.text_edit = None;
+        self.crop_preview = None;
+        self.bump();
+    }
     pub fn new(base: RgbaImage) -> Self {
         Self {
             scanning: None,

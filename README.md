@@ -94,7 +94,7 @@
 | 截图识字 | `Ctrl+Alt+O` | 显示主窗口 | `Ctrl+Alt+F` |
 | 取色器 | `Ctrl+Alt+C` | 屏幕标尺 | `Ctrl+Alt+M` |
 
-**截图选区内：** `Enter` 或 `Ctrl+C` 复制，`Ctrl+S` 保存，`Shift+Enter` 或 `Ctrl+T` 钉图，`Esc` 取消。
+**截图选区完成后：** 在画面上双击（避开工具栏）可复制当前编辑结果并关闭截图层；也可按 `Enter` 或 `Ctrl+C` 完成。`Ctrl+S` 保存，`Shift+Enter` 或 `Ctrl+T` 钉图，`Esc` 取消。
 
 ## 常见问题
 
@@ -161,7 +161,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 <a href="https://www.star-history.com/#GuoKe416/GK-Shot&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.2.2-20261223">
-    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.2.2-20261223" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.2.3-20261223">
+    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.2.3-20261223" width="100%">
   </picture>
 </a>

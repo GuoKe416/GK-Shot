@@ -21,7 +21,7 @@ def edit(name, callback):
     path.write_text(changed, encoding="utf-8", newline="\n")
 
 package = json.loads((source / "package.json").read_text(encoding="utf-8"))
-package.update(name="gk-shot-studio", productName="GK-Shot Studio", version="0.2.2",
+package.update(name="gk-shot-studio", productName="GK-Shot Studio", version="0.2.3",
                description="GK-Shot recording and video editing studio", author="GuoKe")
 (source / "package.json").write_text(json.dumps(package,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
 lock = json.loads((source / "package-lock.json").read_text(encoding="utf-8"))
@@ -133,5 +133,5 @@ edit("src/components/ai-edition/v4/EditorShellV4.module.css",lambda s:s+'''
 edit("src/styles/design-tokens.css",lambda s:s.replace('#10b981','#3b6df6').replace('#059669','#2856d8').replace('16, 185, 129','59, 109, 246').replace('#04221a','#ffffff'))
 from customize_recording import customize_recording
 customize_recording(source)
-marker.write_text("OpenScreen v2.5.0 → GK-Shot Studio 0.2.2\n",encoding="utf-8")
+marker.write_text("OpenScreen v2.5.0 → GK-Shot Studio 0.2.3\n",encoding="utf-8")
 print("Customized",source)

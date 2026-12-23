@@ -324,12 +324,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 }
 
 pub fn reveal_file(path: &Path) -> Result<(), String> {
-    let arg = format!("/select,{}", path.display());
-    std::process::Command::new("explorer.exe")
-        .arg(arg)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    crate::shell::reveal_file(path)
 }
 
 /// Open a URL in the user's default browser.

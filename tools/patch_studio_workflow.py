@@ -22,6 +22,30 @@ def patch_studio_workflow(source):
         dest.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(ROOT/"studio-overrides"/path,dest)
     handlers="electron/ipc/handlers.ts"
+    startup_test=source/"electron/recording/GkStartup.test.ts"
+    shutil.copy2(ROOT/"studio-tests/GkStartup.test.ts",startup_test)
+    shutil.copy2(ROOT/"fixtures/recording/windows-paused.mp4.gz",startup_test.with_name("gk-windows-paused.mp4.gz"))
+    service="electron/native-bridge/services/compositorViewService.ts"
+    edit(source,service,'private gkBackend: CompositorBackend | undefined;',
+         '\tprivate loadAttempted = false;', '\tprivate loadAttempted = false;\n\tprivate gkBackend: CompositorBackend | undefined;')
+    edit(source,service,'// GK backend capability is stable for this service lifetime.',
+         '\tprobeBackend(): CompositorBackend {\n\t\tconst addon = this.ensureAddon();',
+         '\tprobeBackend(): CompositorBackend {\n\t\t// GK backend capability is stable for this service lifetime.\n\t\tif (this.gkBackend !== undefined) return this.gkBackend;\n\t\tconst addon = this.ensureAddon();')
+    edit(source,service,'return (this.gkBackend = addon.probeBackend());',
+         '\t\t\treturn addon.probeBackend();','\t\t\treturn (this.gkBackend = addon.probeBackend());')
+    # WGC writes MP4 sample tables too. Reuse the read-only bounded MP4 inspector;
+    # importing via a hidden <video> otherwise waits for metadata on a cold WebView.
+    edit(source,handlers,'// GK read MP4 sample tables',
+         '\t\t\tconst session: RecordingSession = webcamVideoPath\n\t\t\t\t? { screenVideoPath, webcamVideoPath, createdAt: recordingId, cursorCaptureMode }\n\t\t\t\t: { screenVideoPath, createdAt: recordingId, cursorCaptureMode };',
+         '''            // GK read MP4 sample tables; duration excludes pauses and encoder warmup.
+            const inspection = await inspectNativeMacCapture(screenVideoPath);
+            const screenDurationMs = inspection.ok && Number.isFinite(inspection.durationSec) && inspection.durationSec > 0
+                ? inspection.durationSec * 1000 : undefined;
+            const session: RecordingSession = {
+                screenVideoPath, ...(webcamVideoPath ? {webcamVideoPath} : {}),
+                createdAt: recordingId, cursorCaptureMode,
+                ...(screenDurationMs !== undefined ? {screenDurationMs} : {}),
+            };''')
     for file in [handlers,"electron/app-settings.ts","src/components/ai-edition/v4/RecStage.tsx"]:
         edit(source,file,'showKeystrokes?: boolean;', '\tautoZoomEnabled: boolean;', '\tautoZoomEnabled: boolean;\n\tshowKeystrokes?: boolean;')
         edit(source,file,'showKeystrokes: true,', '\tautoZoomEnabled: true,', '\tautoZoomEnabled: true,\n\tshowKeystrokes: true,')

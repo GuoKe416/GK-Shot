@@ -2,6 +2,7 @@
 //! OCR / long-shot / record region pick, color picker with magnifier, and on-screen ruler.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cpui::{Color, Font, Frame, Key, Options, Rect, Ui};
 use image::RgbaImage;
@@ -74,9 +75,14 @@ pub struct CaptureOverlay {
     last_hover_px: (i32, i32),
     pub editor: Option<Editor>,
     pub toolbar_at: (f32, f32),
+    pub toolbar_bounds: Option<Rect>,
     ruler: RulerState,
     last_pointer_phys: Option<Pt>,
+    pub pointer_over_controls: bool,
+    copy_click: Option<CopyClick>,
 }
+
+struct CopyClick { at: Instant, point: Pt, released: bool, before: crate::editor::CopyCheckpoint }
 
 impl CaptureOverlay {
     pub fn new(mode: OverlayMode, image: RgbaImage, origin: (i32, i32), screen_w: u32, screen_h: u32, scale: f32) -> Self {
@@ -96,8 +102,11 @@ impl CaptureOverlay {
             last_hover_px: (i32::MIN, i32::MIN),
             editor: None,
             toolbar_at: (24.0, 24.0),
+            toolbar_bounds: None,
             ruler: RulerState::default(),
             last_pointer_phys: None,
+            pointer_over_controls: false,
+            copy_click: None,
         }
     }
 
@@ -123,6 +132,14 @@ impl CaptureOverlay {
 
     pub fn phase_is_edit(&self) -> bool {
         matches!(self.phase, Phase::Edit)
+    }
+
+    pub fn sync_scale(&mut self, scale: f32) {
+        let scale = scale.max(0.5);
+        if (self.scale - scale).abs() > 0.001 {
+            self.scale = scale;
+            if self.phase_is_edit() { self.toolbar_at = self.initial_toolbar_pos(); }
+        }
     }
 
     fn enter_edit(&mut self, sel: RectPx) {
@@ -263,12 +280,50 @@ impl CaptureOverlay {
     }
 
     fn handle_edit(&mut self, input: &UiInput, pointer: Option<Pt>) -> Option<OverlayOutcome> {
+        self.handle_edit_at(input, pointer, Instant::now())
+    }
+
+    fn handle_edit_at(&mut self, input: &UiInput, pointer: Option<Pt>, now: Instant) -> Option<OverlayOutcome> {
+        if self.pointer_over_controls || input.secondary || !input.keys.is_empty() || !input.shortcuts.is_empty() {
+            self.copy_click = None;
+        }
+        if self.pointer_over_controls {
+            return self.editor.as_mut().and_then(|ed| match ed.handle_keys(input) {
+                KeyAction::Copy => Some(OverlayOutcome::Editor(EditorCmd::Copy)),
+                KeyAction::Save => Some(OverlayOutcome::Editor(EditorCmd::Save)),
+                KeyAction::Pin => Some(OverlayOutcome::Editor(EditorCmd::Pin)),
+                _ => None,
+            });
+        }
+        let timeout = Duration::from_millis(unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
+        let tolerance = unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            (GetSystemMetrics(SM_CXDOUBLECLK).max(4) as f32, GetSystemMetrics(SM_CYDOUBLECLK).max(4) as f32)
+        };
+        let near = |a: Pt, b: Pt| (a.x-b.x).abs() <= tolerance.0 && (a.y-b.y).abs() <= tolerance.1;
+        if self.copy_click.as_ref().is_some_and(|c| now.duration_since(c.at) > timeout || pointer.is_some_and(|p| !near(c.point,p))) {
+            self.copy_click = None;
+        }
+        if input.pressed && self.copy_click.as_ref().is_some_and(|c| c.released) {
+            if let (Some(click), Some(ed)) = (self.copy_click.take(), self.editor.as_mut()) {
+                ed.restore_for_copy(click.before);
+                return Some(OverlayOutcome::Editor(EditorCmd::Copy));
+            }
+        }
         let Some(sel) = self.selection else {
             return Some(OverlayOutcome::Cancel);
         };
         let Some(ed) = self.editor.as_mut() else {
             return Some(OverlayOutcome::Cancel);
         };
+        if input.pressed {
+            if let Some(point) = pointer {
+                self.copy_click = Some(CopyClick { at: now, point, released: false, before: ed.copy_checkpoint() });
+            }
+        }
+        if input.released {
+            if let Some(click) = self.copy_click.as_mut() { click.released = true; }
+        }
         if ed.is_editing_text() {
             return None;
         }
@@ -654,6 +709,55 @@ pub fn overlay_stack(ui: &mut Ui<'_>, w: f32, h: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_window_scale_maps_selection_one_to_one_with_physical_pixels() {
+        for scale in [1.,1.25,1.5,2.] {
+            let mut overlay=CaptureOverlay::new(OverlayMode::Screenshot,RgbaImage::new(800,600),(-1920,-300),800,600,1.);
+            overlay.sync_scale(scale);
+            overlay.handle_input(&UiInput { pointer:Some((100./scale,80./scale)),pressed:true,down:true,..Default::default() });
+            overlay.handle_input(&UiInput { pointer:Some((500./scale,380./scale)),released:true,..Default::default() });
+            assert_eq!(overlay.selection(),Some(RectPx::new(100,80,400,300)));
+            assert_eq!(overlay.editor.as_ref().unwrap().bake().dimensions(),(400,300));
+        }
+    }
+
+    #[test]
+    fn double_click_copies_completed_image_without_new_number_or_text() {
+        use crate::editor::Tool;
+        for tool in [Tool::Rect,Tool::Pen,Tool::Number,Tool::Text,Tool::Eraser] {
+          for point in [Pt::new(180.,160.),Pt::new(720.,520.)] {
+            let mut overlay=CaptureOverlay::new(OverlayMode::Screenshot,RgbaImage::from_pixel(800,600,image::Rgba([80,120,160,255])),(0,0),800,600,1.);
+            overlay.enter_edit(RectPx::new(100,80,400,300));
+            overlay.editor.as_mut().unwrap().tool=tool;
+            overlay.editor.as_mut().unwrap().shapes.push(crate::shape::Shape::new(
+                crate::shape::ShapeKind::Rect{rect:RectPx::new(70,70,60,40),filled:true},Color::hex(0xff0000),3.));
+            let before=overlay.editor.as_ref().unwrap().bake();
+            let now=Instant::now();
+            let p=Some(point);
+            assert!(overlay.handle_edit_at(&UiInput{pressed:true,down:true,..Default::default()},p,now).is_none());
+            overlay.handle_edit_at(&UiInput{released:true,..Default::default()},p,now+Duration::from_millis(20));
+            assert!(matches!(overlay.handle_edit_at(&UiInput{pressed:true,down:true,..Default::default()},p,now+Duration::from_millis(60)),Some(OverlayOutcome::Editor(EditorCmd::Copy))));
+            assert_eq!(overlay.editor.as_ref().unwrap().bake(),before);
+          }
+        }
+    }
+
+    #[test]
+    fn selection_release_drag_and_toolbar_do_not_trigger_copy() {
+        let mut overlay=CaptureOverlay::new(OverlayMode::Screenshot,RgbaImage::new(800,600),(0,0),800,600,1.);
+        overlay.enter_edit(RectPx::new(100,80,400,300));
+        let now=Instant::now();
+        let p=Some(Pt::new(180.,160.));
+        // The selection's release is not the first click of a double click.
+        overlay.handle_edit_at(&UiInput{released:true,..Default::default()},p,now);
+        assert!(overlay.handle_edit_at(&UiInput{pressed:true,down:true,..Default::default()},p,now+Duration::from_millis(10)).is_none());
+        overlay.handle_edit_at(&UiInput{released:true,..Default::default()},Some(Pt::new(300.,230.)),now+Duration::from_millis(20));
+        assert!(overlay.handle_edit_at(&UiInput{pressed:true,..Default::default()},Some(Pt::new(300.,230.)),now+Duration::from_millis(30)).is_none());
+        overlay.pointer_over_controls=true;
+        overlay.handle_edit_at(&UiInput{released:true,..Default::default()},p,now+Duration::from_millis(40));
+        assert!(overlay.handle_edit_at(&UiInput{pressed:true,..Default::default()},p,now+Duration::from_millis(50)).is_none());
+    }
 
     #[test]
     fn escape_exits_selected_text_and_scanning_capture() {

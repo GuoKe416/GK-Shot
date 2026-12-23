@@ -170,6 +170,32 @@ pub fn draw_text(img: &mut RgbaImage, text: &str, origin: Pt, size: f32, color: 
     }
 }
 
+/// Bounds of visible glyph pixels relative to draw_text's origin, including bearings.
+/// Font line height includes ascent/leading and is not a text box in the screenshot.
+pub fn text_ink_bounds(text: &str, size: f32) -> Option<(f32, f32, f32, f32)> {
+    let f = font_for(text)?;
+    let scale = PxScale::from(size);
+    let scaled = f.as_scaled(scale);
+    let mut bounds: Option<ab_glyph::Rect> = None;
+    let mut baseline = scaled.ascent();
+    for line in text.split('\n') {
+        let mut x = 0.0;
+        for ch in line.chars() {
+            let id = f.glyph_id(ch);
+            if let Some(outline) = f.outline_glyph(id.with_scale_and_position(scale, ab_glyph::point(x, baseline))) {
+                let r = outline.px_bounds();
+                bounds = Some(if let Some(b) = bounds { ab_glyph::Rect {
+                    min: ab_glyph::point(b.min.x.min(r.min.x), b.min.y.min(r.min.y)),
+                    max: ab_glyph::point(b.max.x.max(r.max.x), b.max.y.max(r.max.y)),
+                } } else { r });
+            }
+            x += scaled.h_advance(id);
+        }
+        baseline += scaled.height() + scaled.line_gap();
+    }
+    bounds.map(|r| (r.min.x, r.min.y, r.max.x-r.min.x, r.max.y-r.min.y))
+}
+
 // ---------------------------------------------------------------------------
 // Rasterizer
 // ---------------------------------------------------------------------------

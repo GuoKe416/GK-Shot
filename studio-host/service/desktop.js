@@ -77,7 +77,7 @@ export const app = Object.assign(new EventEmitter(), {
 	setName(n) {
 		this.name = n;
 	},
-	getVersion: () => "0.2.2",
+	getVersion: () => "0.2.3",
 	getPath: (k) => dirs[k] ?? profile,
 	setPath(k, v) {
 		dirs[k] = v;
@@ -512,7 +512,7 @@ export const shell = {
 		if (!/^(https?:\/\/|mailto:)/i.test(url)) throw Error("Invalid URL");
 		return open([url]);
 	},
-	showItemInFolder: (file) => open(["/select,", file]),
+	showItemInFolder: (file) => ask("reveal", { file }),
 	openPath: (file) => open([file]),
 	trashItem: (file) => ask("trash", { file }),
 };
@@ -639,6 +639,7 @@ async function resource(m, body) {
 		const route = url.pathname;
 		if (route === "/__invoke" && m.method === "POST") {
 			const [key, ...args] = unpack(body);
+			const started = performance.now();
 			const fn =
 				w.webContents.ipc.handlers.get(key) ?? ipcMain.handlers.get(key);
 			try {
@@ -649,7 +650,13 @@ async function resource(m, body) {
 				});
 			} catch (e) {
 				console.error("Studio request failed:", key, e.message);
-				return reply(200, pack({ error: e.message }));
+				return reply(200, pack({ error: e.message }), {
+					"Content-Type": "application/octet-stream",
+				});
+			} finally {
+				const elapsed = performance.now()-started;
+				if(process.env.GK_SHOT_STUDIO_TRACE === "1" && elapsed>100)
+					console.error("[Studio timing]",key,args[0]?.action ?? "",Math.round(elapsed)+"ms");
 			}
 		}
 		if (m.method !== "GET" && m.method !== "HEAD") return reply(405);
@@ -685,6 +692,9 @@ async function resource(m, body) {
 		const stat = await fs.promises.stat(file);
 		if (!stat.isFile()) return reply(404);
 		const headers = {
+			// Vite hashes these filenames; other routes (especially media and IPC)
+			// stay private/no-store. Reopening the editor can reuse its JS/fonts.
+			...(route.startsWith("/assets/") ? {"Cache-Control":"private, max-age=31536000, immutable"} : {}),
 			"Content-Type":
 				types[path.extname(file).toLowerCase()] ?? "application/octet-stream",
 			"Accept-Ranges": "bytes",

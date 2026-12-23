@@ -12,6 +12,7 @@
 #[path = "../src/theme.rs"] mod theme;
 #[path = "../src/translate.rs"] mod translate;
 #[path = "../src/util.rs"] mod util;
+#[path = "../src/shell.rs"] mod shell;
 use cpui::{App, Color, Context, Frame, Offscreen, Rect, Ui};
 use std::{path::Path, time::Instant};
 

@@ -189,7 +189,7 @@ pub struct GkShotApp {
     pub history: History,
     pub history_filter: Option<bool>,
     history_checked: Instant,
-    pub thumbs: HashMap<String, Bitmap>,
+    pub thumbs: crate::thumbnails::Thumbnails,
     pub toasts: Vec<Toast>,
     next_toast_id: u64,
     pub overlay: Option<crate::overlay::CaptureOverlay>,
@@ -236,7 +236,7 @@ impl GkShotApp {
             history,
             history_filter: None,
             history_checked: Instant::now() - Duration::from_secs(3),
-            thumbs: HashMap::new(),
+            thumbs: crate::thumbnails::Thumbnails::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
             overlay: None,
@@ -687,8 +687,21 @@ impl GkShotApp {
         let (outcome, toolbar_cmd) = {
             let ov = self.overlay.as_mut().expect("checked above");
             ov.lang = lang;
+            ov.sync_scale(ui.scale_factor());
+            if !capture::place_overlay(ov.origin, (ov.screen_w, ov.screen_h)) {
+                ui.request_repaint();
+                return;
+            }
             let input = UiInput::from_cpui(ui.input());
             let (ww, wh) = ui.window_size();
+            if ((ww*ov.scale).round() as i32-ov.screen_w as i32).abs()>1 || ((wh*ov.scale).round() as i32-ov.screen_h as i32).abs()>1 {
+                ui.request_repaint();
+                return;
+            }
+            ov.pointer_over_controls = ov.phase_is_edit() && input.pointer.is_some_and(|(x,y)| {
+                let r = ov.toolbar_bounds.unwrap_or(Rect::new(ov.toolbar_at.0,ov.toolbar_at.1,665.,178.));
+                x >= r.x && x <= r.x+r.w && y >= r.y && y <= r.y+r.h
+            });
             let mut outcome = ov.handle_input(&input);
             let mut toolbar_cmd: Option<EditorCmd> = None;
             ui.stack().size(ww, wh).children(|ui| {
@@ -696,11 +709,12 @@ impl GkShotApp {
                 if ov.phase_is_edit() && ov.editor.is_some() {
                     let mut at = ov.toolbar_at;
                     let mut cmds: Vec<EditorCmd> = Vec::new();
-                    ui.floating_panel(&mut at).w(665.0).children(|ui| {
+                    let (_, response) = ui.floating_panel(&mut at).w(665.0).children_with_response(|ui| {
                         if let Some(ed) = ov.editor.as_mut() {
                             cmds = ed.toolbar_ui(ui, lang);
                         }
                     });
+                    ov.toolbar_bounds = Some(response.rect());
                     ov.toolbar_at = at;
                     toolbar_cmd = cmds.into_iter().next();
                 }
@@ -1580,6 +1594,7 @@ impl App for GkShotApp {
 
         self.poll_desktop_events(app);
         self.poll_channels(app);
+        self.thumbs.poll();
         if self.updates.poll() {
             let msg = self.updates.status(self.lang);
             if let Some(tray) = &self.tray { tray.set_tooltip(&format!("GK-Shot · {msg}")); }

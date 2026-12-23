@@ -4,6 +4,8 @@ mod desktop;
 mod native;
 mod notes;
 mod keys;
+#[path = "../../src/shell.rs"]
+mod shell;
 use bridge::Bridge;
 use cpui_desktop::{
     Acquired, Event as ShortcutEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem,
@@ -26,7 +28,9 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use windows_sys::Win32::{Foundation::POINT, System::Power::*, UI::WindowsAndMessaging::*};
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use windows_core::Interface;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 const STUDIO: &str = "GK-Shot Studio";
 const ORIGIN: &str = "https://gk.localhost/";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -125,6 +129,14 @@ fn create(
             }
             if let Ok(v)=serde_json::from_str::<Value>(req.body()){b2.send(json!({"op":"web","id":id,"data":v}));}})
         .with_on_page_load_handler(move|stage,_|if matches!(stage,wry::PageLoadEvent::Finished){b3.send(json!({"op":"loaded","id":id}));}).build(&w)?;
+    // web.js already routes titlebar drags to Tao. WebView2's CSS drag regions
+    // create native child windows for animated SVG/text fragments and repeatedly
+    // show/reposition them during startup, starving IPC and the first video frame.
+    unsafe {
+        if let Ok(settings) = view.webview().Settings()?.cast::<ICoreWebView2Settings9>() {
+            settings.SetIsNonClientRegionSupportEnabled(false)?;
+        }
+    }
     bridge.send(json!({"op":"handle","id":id,"hwnd":w.hwnd()}));
     Ok(Surface {
         view,
@@ -348,6 +360,13 @@ fn run() -> Result<()> {
                             }
                         }
                         b.send(json!({"op":"answer","id":id,"result":accepted}));
+                    }
+                    "reveal" => {
+                        let tx = b.clone();
+                        thread::spawn(move || {
+                            let error = shell::reveal_file(Path::new(m["file"].as_str().unwrap_or(""))).err();
+                            tx.send(json!({"op":"answer","id":id,"error":error}));
+                        });
                     }
                     "trash" => {
                         let tx = b.clone();

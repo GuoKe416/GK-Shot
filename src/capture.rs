@@ -56,6 +56,57 @@ pub fn set_dpi_awareness() {
     }
 }
 
+/// CPUI creates windows in logical monitor coordinates. A desktop-spanning capture
+/// must instead match the exact physical rectangle, including negative origins.
+pub fn place_overlay(origin: (i32, i32), size: (u32, u32)) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    struct Placement { origin: (i32, i32), size: (u32, u32), ready: bool }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != GetCurrentProcessId() || window_title(hwnd) != "GK-Shot Overlay" { return 1; }
+        let state = &mut *(data as *mut Placement);
+        let mut rect: RECT = zeroed();
+        if GetWindowRect(hwnd, &mut rect) != 0 &&
+            (rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top) ==
+            (state.origin.0, state.origin.1, state.size.0 as i32, state.size.1 as i32) {
+            state.ready = true;
+        } else {
+            SetWindowPos(hwnd, std::ptr::null_mut(), state.origin.0, state.origin.1,
+                state.size.0 as i32, state.size.1 as i32, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        0
+    }
+    let mut state = Placement { origin, size, ready: false };
+    unsafe { EnumWindows(Some(visit), &mut state as *mut _ as LPARAM); }
+    state.ready
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    #[test]
+    fn hidden_overlay_uses_exact_physical_virtual_desktop_bounds() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        let class:Vec<u16>="STATIC\0".encode_utf16().collect();
+        let title:Vec<u16>="GK-Shot Overlay\0".encode_utf16().collect();
+        unsafe {
+            let previous=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW,class.as_ptr(),title.as_ptr(),WS_POPUP,20,30,500,300,std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null());
+            assert!(!hwnd.is_null());
+            assert!(!place_overlay((-1920,-240),(4480,1680)));
+            let ready=place_overlay((-1920,-240),(4480,1680));
+            let mut rect:RECT=zeroed();
+            GetWindowRect(hwnd,&mut rect);
+            DestroyWindow(hwnd);
+            SetThreadDpiAwarenessContext(previous);
+            assert!(ready);
+            assert_eq!((rect.left,rect.top,rect.right,rect.bottom),(-1920,-240,2560,1440));
+        }
+    }
+}
+
 pub fn system_scale() -> f32 {
     unsafe {
         let dpi = GetDpiForSystem();
