@@ -14,6 +14,7 @@ use crate::util::{Pt, RectPx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
+    Select,
     Rect,
     Ellipse,
     Arrow,
@@ -31,6 +32,7 @@ pub enum Tool {
 impl Tool {
     fn icon(self) -> IconName {
         match self {
+            Self::Select => IconName::Move,
             Self::Rect => IconName::WindowMaximize,
             Self::Ellipse => IconName::Circle,
             Self::Arrow => IconName::ArrowUpRight,
@@ -46,7 +48,8 @@ impl Tool {
         }
     }
 
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
+        Tool::Select,
         Tool::Rect,
         Tool::Ellipse,
         Tool::Arrow,
@@ -63,6 +66,7 @@ impl Tool {
 
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Tool::Select => "tool.select",
             Tool::Rect => "tool.rect",
             Tool::Ellipse => "tool.ellipse",
             Tool::Arrow => "tool.arrow",
@@ -79,7 +83,7 @@ impl Tool {
     }
 
     pub fn is_shape(self) -> bool {
-        !matches!(self, Tool::Text | Tool::Number | Tool::Crop | Tool::Eraser)
+        !matches!(self, Tool::Select | Tool::Text | Tool::Number | Tool::Crop | Tool::Eraser)
     }
 }
 
@@ -170,6 +174,7 @@ struct Snapshot {
 }
 
 pub struct CopyCheckpoint { snapshot: Snapshot, number_next: u32 }
+pub struct ReframeCheckpoint { current: Snapshot, undo: Vec<Snapshot>, redo: Vec<Snapshot> }
 
 struct ActiveDraw {
     tool: Tool,
@@ -183,11 +188,14 @@ pub struct TextEditState {
     pub text: String,
     pub size: f32,
     pub color: Color,
-    pub panel_at: Option<(f32, f32)>,
+    pub focused: bool,
+    pub bounds: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorCmd {
+    Rotate,
+    LongShot,
     Copy,
     Save,
     Pin,
@@ -209,6 +217,7 @@ pub enum KeyAction {
 }
 
 pub struct Editor {
+    pub allow_longshot: bool,
     pub scanning: Option<Instant>,
     pub scan_label: String,
     pub message: String,
@@ -243,6 +252,7 @@ impl Editor {
     }
     pub fn new(base: RgbaImage) -> Self {
         Self {
+            allow_longshot: false,
             scanning: None,
             scan_label: String::new(),
             message: String::new(),
@@ -250,7 +260,7 @@ impl Editor {
             shapes: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
-            tool: Tool::Rect,
+            tool: Tool::Select,
             style: Style::default(),
             active: None,
             text_edit: None,
@@ -408,13 +418,15 @@ impl Editor {
         if input.pressed {
             if let Some(p) = pointer {
                 match self.tool {
+                    Tool::Select => {},
                     Tool::Text => {
                         self.text_edit = Some(TextEditState {
                             pos: p,
                             text: String::new(),
                             size: self.style.font_size,
                             color: self.style.color,
-                            panel_at: None,
+                            focused: false,
+                            bounds: None,
                         });
                     }
                     Tool::Number => {
@@ -625,39 +637,80 @@ impl Editor {
         }
     }
 
-    /// Draw the text tool's floating input panel (call only when `is_editing_text()`).
-    pub fn text_popup_ui(&mut self, ui: &mut Ui<'_>, lang: Lang) {
+    /// Native text/IME input anchored to the image click, inside the selected image.
+    pub fn text_popup_ui(&mut self, ui: &mut Ui<'_>, lang: Lang, origin: (f32,f32), k: f32, clip: Rect) {
         let Some(te) = self.text_edit.as_mut() else { return };
-        let mut at = te.panel_at.unwrap_or((48.0, 48.0));
-        let mut commit = false;
-        let mut cancel = false;
-        ui.floating_panel(&mut at).w(280.0).children(|ui| {
-            ui.text(t(lang, "editor.text_hint")).muted();
-            let resp = ui
-                .text_input(&mut te.text)
-                .placeholder(t(lang, "editor.text_placeholder"))
-                .autofocus();
-            if resp.submitted() {
-                commit = true;
-            }
-            ui.row().gap(6).children(|ui| {
-                if ui.button(t(lang, "editor.text_done")).primary().small().clicked() {
-                    commit = true;
-                }
-                if ui.button(t(lang, "common.cancel")).ghost().small().clicked() {
-                    cancel = true;
-                }
+        let size=(te.size*k).min((clip.h-8.).max(8.));
+        let h=(size*1.5+8.).max(28.).min(clip.h);
+        let x = (origin.0 + te.pos.x*k).clamp(clip.x, (clip.x+clip.w-24.).max(clip.x));
+        let y = (origin.1 + te.pos.y*k).clamp(clip.y, (clip.y+clip.h-h).max(clip.y));
+        let w = (ui.font_system().measure(cpui::Font::ui(size),&te.text)+24.).max(100.).min((clip.x+clip.w-x).max(24.));
+        if !te.focused {te.pos=Pt::new((x-origin.0)/k,(y-origin.1)/k);}
+        let bounds = Rect::new(x,y,w,h);
+        let outside = te.focused && ui.input().pressed && ui.input().pointer.is_some_and(|(px,py)|
+            px<bounds.x || px>bounds.x+bounds.w || py<bounds.y || py>bounds.y+bounds.h);
+        let mut submit = false;
+        let mut theme=ui.theme(); theme.font_size=size; theme.foreground=te.color;
+        theme.control_height=h; theme.radius=2.;
+        ui.with_theme(theme, |ui| ui.key("image-text-input", |ui| {
+            ui.column().absolute().left(x).top(y).w(w).h(h).overflow_hidden().children(|ui| {
+                let response = ui.text_input(&mut te.text).placeholder(t(lang,"editor.text_placeholder"))
+                    .w_fill().autofocus();
+                submit = response.submitted();
             });
-            if ui.key_pressed(Key::Escape) {
-                cancel = true;
-            }
-        });
-        te.panel_at = Some(at);
-        if cancel {
-            self.text_edit = None;
-        } else if commit {
-            self.commit_text();
-        }
+        }));
+        te.focused = true;
+        te.bounds = Some(bounds);
+        if outside || submit { self.commit_text(); }
+    }
+
+    pub fn rotate_clockwise(&mut self) {
+        self.commit_text();
+        self.push_undo();
+        self.base = Arc::new(rotate90_cw(&self.bake()));
+        self.shapes.clear();
+        self.active = None;
+        self.crop_preview = None;
+        self.bump();
+    }
+
+    pub fn reframe_checkpoint(&self) -> ReframeCheckpoint {
+        ReframeCheckpoint {current: Snapshot {base:self.base.clone(),shapes:self.shapes.clone()},undo:self.undo.clone(),redo:self.redo.clone()}
+    }
+
+    /// Reframe from the drag's original state, so shrinking then expanding is lossless.
+    pub fn reframe(&mut self, before: &ReframeCheckpoint, background: RgbaImage, dx: f32, dy: f32, displayed: (u32,u32)) {
+        let mut bases=std::collections::HashMap::new();
+        let mut rebase=|snapshot: &Snapshot| {
+            let mut shapes=snapshot.shapes.clone();
+            let transformed=snapshot.base.dimensions()!=displayed;
+            let base=if transformed {
+                let pixels=shape::render_shapes(&snapshot.base,&shapes);
+                shapes.clear();
+                let pixels=image::imageops::resize(&pixels,displayed.0,displayed.1,image::imageops::FilterType::Lanczos3);
+                let mut canvas=background.clone();
+                image::imageops::overlay(&mut canvas,&pixels,dx.round() as i64,dy.round() as i64);
+                Arc::new(canvas)
+            } else {
+                bases.entry(Arc::as_ptr(&snapshot.base) as usize).or_insert_with(|| {
+                    let mut canvas=background.clone();
+                    image::imageops::overlay(&mut canvas,&*snapshot.base,dx.round() as i64,dy.round() as i64);
+                    Arc::new(canvas)
+                }).clone()
+            };
+            for shape in &mut shapes {translate_shape(shape,dx,dy);}
+            Snapshot {base,shapes}
+        };
+        let current=rebase(&before.current);
+        self.base=current.base; self.shapes=current.shapes;
+        self.undo=before.undo.iter().map(&mut rebase).collect();
+        self.redo=before.redo.iter().map(&mut rebase).collect();
+        self.bump();
+    }
+
+    pub fn toolbar_height(&self, width: f32) -> f32 {
+        let rows = (636./(width-12.).max(120.)).ceil();
+        12. + rows*28. + if self.tool == Tool::Select { 0. } else { 34. } + if self.message.is_empty() {0.} else {24.}
     }
 
     // -----------------------------------------------------------------------
@@ -687,6 +740,7 @@ impl Editor {
         }
         // Tool hotkeys (no modifiers).
         let tools = [
+            ('v', Tool::Select),
             ('r', Tool::Rect),
             ('e', Tool::Ellipse),
             ('a', Tool::Arrow),
@@ -759,102 +813,84 @@ impl Editor {
     pub fn toolbar_ui(&mut self, ui: &mut Ui<'_>, lang: Lang) -> Vec<EditorCmd> {
         let mut cmds = Vec::new();
 
-        // Row 1: tools.
-        ui.flow().w_fill().gap(4).children(|ui| {
+        let busy = self.scanning.is_some();
+        ui.flow().w_fill().gap(2).items_center().children(|ui| {
             for tool in Tool::ALL {
-                let mut btn = ui.button(t(lang, tool.i18n_key())).icon(tool.icon()).icon_only()
-                    .tooltip(t(lang, tool.i18n_key())).small().disabled(self.scanning.is_some());
+                let mut btn = ui.button(t(lang,tool.i18n_key())).icon(tool.icon()).icon_only()
+                    .tooltip(t(lang,tool.i18n_key())).small().w(26.).disabled(busy);
                 btn = if self.tool == tool { btn.primary() } else { btn.ghost() };
-                if btn.clicked() {
-                    self.tool = tool;
-                    self.crop_preview = None;
-                }
+                if btn.clicked() { self.commit_text(); self.tool=tool; self.crop_preview=None; }
             }
             ui.vertical_separator();
             let qr_icon = crate::theme::qr_icon();
-            for (cmd, key, icon) in [
-                (EditorCmd::Pin, "editor.pin", IconName::Pin),
-                (EditorCmd::Ocr, "editor.ocr", IconName::FileText),
-                (EditorCmd::Translate, "tr.action", IconName::Globe),
-                (EditorCmd::Qr, "editor.qr", IconName::Table),
+            for (cmd,key,icon) in [
+                (EditorCmd::Rotate,"editor.rotate",IconName::Redo),
+                (EditorCmd::LongShot,"act.longshot",IconName::ArrowDown),
+                (EditorCmd::Pin,"editor.pin",IconName::Pin),
+                (EditorCmd::Ocr,"editor.ocr",IconName::FileText),
+                (EditorCmd::Translate,"tr.action",IconName::Globe),
+                (EditorCmd::Qr,"editor.qr",IconName::Table),
             ] {
-                let icon: cpui::IconSource = if cmd == EditorCmd::Qr { (&qr_icon).into() } else { icon.into() };
-                if ui.button(t(lang, key)).icon(icon).icon_only().small().ghost()
-                    .tooltip(t(lang, key)).disabled(self.scanning.is_some()).clicked() { cmds.push(cmd); }
-            }
-        });
-
-        // Row 2: style controls.
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            for (i, &c) in COLOR_PRESETS.iter().enumerate() {
-                let selected = self.style.color == c;
-                let resp = ui.key(("ed-swatch", i), |ui| {
-                    ui.canvas(18.0, 18.0).rounded(5.0).paint(|p| {
-                        let (w, h) = p.size();
-                        if selected {
-                            let accent = p.theme().accent;
-                            p.rounded(Rect::new(0.0, 0.0, w, h), 5.0, accent);
-                            p.rounded(Rect::new(2.0, 2.0, w - 4.0, h - 4.0), 4.0, c);
-                        } else {
-                            p.rounded(Rect::new(0.5, 0.5, w - 1.0, h - 1.0), 5.0, c);
-                        }
-                    })
-                });
-                if resp.clicked() {
-                    self.style.color = c;
-                }
+                if cmd == EditorCmd::LongShot && !self.allow_longshot { continue; }
+                let icon:cpui::IconSource = if cmd==EditorCmd::Qr { (&qr_icon).into() } else { icon.into() };
+                if ui.button(t(lang,key)).icon(icon).icon_only().small().w(26.).ghost()
+                    .tooltip(t(lang,key)).disabled(busy).clicked() { self.commit_text(); cmds.push(cmd); }
             }
             ui.vertical_separator();
-            match self.tool {
-                Tool::Text => {
-                    ui.text(t(lang, "style.size")).muted();
-                    ui.slider(&mut self.style.font_size, 10.0..=72.0).w(120.0);
-                    ui.text(format!("{:.0}", self.style.font_size)).muted();
+            if ui.button(t(lang,"common.undo")).icon(IconName::Undo).icon_only().small().w(26.).ghost()
+                .tooltip(t(lang,"common.undo")).disabled(busy || !self.can_undo()).clicked() { self.undo(); }
+            if ui.button(t(lang,"common.redo")).icon(IconName::Redo).icon_only().small().w(26.).ghost()
+                .tooltip(t(lang,"common.redo")).disabled(busy || !self.can_redo()).clicked() { self.redo(); }
+            for (cmd,key,icon) in [
+                (EditorCmd::Save,"editor.save",IconName::Save),
+                (EditorCmd::Close,"common.close",IconName::Close),
+                (EditorCmd::Copy,"editor.copy",IconName::Check),
+            ] {
+                let button = ui.button(t(lang,key)).icon(icon).icon_only().small().w(26.)
+                    .tooltip(t(lang,key)).disabled(busy && cmd!=EditorCmd::Close);
+                let button = if cmd==EditorCmd::Copy {button.primary()} else {button.ghost()};
+                if button.clicked() { self.commit_text(); cmds.push(cmd); }
+            }
+        });
+        if self.tool != Tool::Select {
+            ui.row().w_fill().gap(5).items_center().children(|ui| {
+                for (i,&color) in COLOR_PRESETS.iter().enumerate() {
+                    let selected=self.style.color==color;
+                    let response=ui.key(("ed-swatch",i),|ui| ui.canvas(16.,16.).rounded(4.).paint(|p| {
+                        p.rounded(Rect::new(0.,0.,16.,16.),4.,if selected {p.theme().accent} else {Color::hex(0xCBD0DA)});
+                        p.rounded(Rect::new(2.,2.,12.,12.),2.,color);
+                    }));
+                    if response.clicked() {self.style.color=color;}
                 }
-                Tool::Mosaic => {
-                    ui.text(t(lang, "style.block")).muted();
-                    ui.slider(&mut self.style.mosaic_block, 4..=40).w(100.0);
-                    ui.text(format!("{:.0}", self.style.mosaic_block)).muted();
-                }
-                Tool::Blur => {
-                    ui.text(t(lang, "style.radius")).muted();
-                    ui.slider(&mut self.style.blur_radius, 2..=30).w(100.0);
-                    ui.text(format!("{:.0}", self.style.blur_radius)).muted();
-                }
-                tool if tool.is_shape() => {
-                    ui.text(t(lang, "style.width")).muted();
-                    ui.slider(&mut self.style.width, 1.0..=16.0).w(100.0);
-                    ui.text(format!("{:.0}", self.style.width)).muted();
-                    if self.tool == Tool::Rect {
-                        ui.checkbox(&mut self.style.filled, t(lang, "style.fill"));
+                ui.vertical_separator();
+                match self.tool {
+                    Tool::Text => {
+                        ui.text(t(lang,"style.size")).muted().text_sm();
+                        ui.slider(&mut self.style.font_size,10.0..=72.0).w(80.);
+                        ui.text(format!("{:.0}",self.style.font_size)).muted().text_sm();
                     }
+                    Tool::Mosaic => {
+                        ui.text(t(lang,"style.block")).muted().text_sm();
+                        ui.slider(&mut self.style.mosaic_block,4..=40).w(80.);
+                        ui.text(self.style.mosaic_block.to_string()).muted().text_sm();
+                    }
+                    Tool::Blur => {
+                        ui.text(t(lang,"style.radius")).muted().text_sm();
+                        ui.slider(&mut self.style.blur_radius,2..=30).w(80.);
+                        ui.text(self.style.blur_radius.to_string()).muted().text_sm();
+                    }
+                    tool if tool.is_shape() => {
+                        ui.text(t(lang,"style.width")).muted().text_sm();
+                        ui.slider(&mut self.style.width,1.0..=16.0).w(80.);
+                        ui.text(format!("{:.0}",self.style.width)).muted().text_sm();
+                        if tool==Tool::Rect {ui.checkbox(&mut self.style.filled,t(lang,"style.fill"));}
+                    }
+                    _=>{}
                 }
-                _ => {}
-            }
-            ui.vertical_separator();
-            if ui.button(t(lang, "common.undo")).small().ghost().disabled(self.scanning.is_some() || !self.can_undo()).clicked() {
-                self.undo();
-            }
-            if ui.button(t(lang, "common.redo")).small().ghost().disabled(self.scanning.is_some() || !self.can_redo()).clicked() {
-                self.redo();
-            }
-        });
+            });
+        }
 
-        // Row 3: file actions.
-        ui.flow().w_fill().gap(6).items_center().children(|ui| {
-            if ui.button(t(lang, "editor.copy")).small().primary().clicked() {
-                cmds.push(EditorCmd::Copy);
-            }
-            if ui.button(t(lang, "editor.save")).small().outline().clicked() {
-                cmds.push(EditorCmd::Save);
-            }
-            ui.spacer();
-            if ui.button(t(lang, "common.close")).small().ghost().clicked() {
-                cmds.push(EditorCmd::Close);
-            }
-        });
-
-        ui.text(if self.message.is_empty() { "Esc · Shift + Enter / Ctrl + T" } else { &self.message }).muted().text_size(11.0);
+        if !self.message.is_empty() {ui.text(&self.message).text_sm().text_color(Color::hex(0xBD3C42));}
         cmds
     }
 }
@@ -918,4 +954,52 @@ pub fn flip(img: &RgbaImage, horizontal: bool) -> RgbaImage {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rotate_four_times_restores_pixels_and_undo_restores_annotations() {
+        let image=RgbaImage::from_fn(120,80,|x,y|image::Rgba([x as u8,y as u8,19,255]));
+        let mut ed=Editor::new(image.clone());
+        ed.shapes.push(Shape::new(ShapeKind::Arrow {from:Pt::new(10.,15.),to:Pt::new(75.,40.)},Color::hex(0xff0000),3.));
+        let before=ed.bake();
+        ed.rotate_clockwise();
+        assert_eq!(ed.bake().dimensions(),(80,120));
+        assert_eq!(ed.bake(),image::imageops::rotate90(&before));
+        for _ in 0..3 {ed.rotate_clockwise();}
+        assert_eq!(ed.bake(),before);
+        for _ in 0..4 {ed.undo();}
+        assert_eq!(ed.bake(),before);assert_eq!(ed.shapes.len(),1);
+        ed.redo();assert_eq!(ed.bake(),image::imageops::rotate90(&before));
+    }
+
+    struct TextFixture(Editor);
+    impl cpui::App for TextFixture {
+        fn ui(&mut self,ui:&mut Ui<'_>) {
+            ui.stack().size(800.,600.).children(|ui| {
+                self.0.text_popup_ui(ui,Lang::Zh,(120.,80.),1.,Rect::new(120.,80.,400.,300.));
+            });
+        }
+    }
+    #[test]
+    fn inline_text_stays_in_image_and_commits_native_input_on_enter() {
+        let mut editor=Editor::new(RgbaImage::new(400,300));editor.tool=Tool::Text;
+        editor.handle_input(&UiInput {pressed:true,..Default::default()},Some(Pt::new(170.,100.)));
+        let mut app=TextFixture(editor);
+        let mut ctx=cpui::Context::new(crate::theme::app_theme());
+        let mut target=cpui::Offscreen::new(800.,600.,1.25).unwrap();
+        for _ in 0..3 {ctx.frame(&mut target,&mut app);}
+        let r=app.0.text_edit.as_ref().unwrap().bounds.unwrap();
+        assert_eq!((r.x,r.y),(290.,180.));
+        assert!(r.x+r.w<=520. && r.y+r.h<=380.);
+        ctx.input.text="截图内输入文字".into();ctx.frame(&mut target,&mut app);
+        assert_eq!(app.0.text_edit.as_ref().unwrap().text,"截图内输入文字");
+        ctx.frame(&mut target,&mut app);
+        assert!(app.0.text_edit.as_ref().unwrap().bounds.unwrap().w>140.,"Input must fit all entered glyphs");
+        ctx.input.keys.push(Key::Enter);ctx.frame(&mut target,&mut app);
+        assert!(app.0.text_edit.is_none());
+        assert!(matches!(&app.0.shapes[0].kind,ShapeKind::Text {text,..} if text=="截图内输入文字"));
+    }
 }

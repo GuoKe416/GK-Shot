@@ -21,7 +21,7 @@ use crate::editor::{Editor, EditorCmd, KeyAction};
 use crate::history::History;
 use crate::i18n::{t, tf};
 use crate::input::UiInput;
-use crate::longshot::{Direction, StitchResult, Stitcher};
+use crate::longshot::{Direction, EndDetector, StitchResult, Stitcher};
 use crate::ocr;
 use crate::overlay::{OverlayMode, OverlayOutcome};
 use crate::pin::{PinCmd, PinWindow};
@@ -35,6 +35,7 @@ pub const APP_ID: &str = "com.gk-shot.app";
 pub const TAG_OVERLAY: u32 = 0x4F56_0001;
 pub const TAG_EDITOR: u32 = 0x4544_0001;
 const TAG_OCR_IMAGE: u32 = 0x4F43_0001;
+const TAG_OCR_SOURCE: u32 = 0x4F43_0002;
 const TAG_PIN_MASK: u32 = 0xF000_0000;
 const TAG_PIN_BASE: u32 = 0x1000_0000;
 
@@ -56,8 +57,8 @@ pub struct Toast {
 }
 
 enum ScanResult {
-    Text { source: Arc<translate::Source>, translated: Option<translate::ResultView>, image_mode: bool },
-    Qr(String),
+    Text { source: Arc<translate::Source>, image_mode: bool },
+    Qr { image: RgbaImage, text: String },
 }
 pub struct PendingOcr {
     rx: Receiver<Result<ScanResult, String>>,
@@ -71,9 +72,10 @@ pub struct OcrDialogState {
     translated: String,
     result: Option<RgbaImage>,
     job: Option<translate::Job>,
+    reading: Option<Receiver<Result<ocr::Document,String>>>,
     scan_started: Instant,
     image_mode: bool,
-    original: bool,
+    qr: bool,
     message: String,
 }
 
@@ -82,16 +84,36 @@ impl OcrDialogState {
         self.message.clear();
         self.translated.clear();
         self.result = None;
-        self.original = false;
         self.scan_started = Instant::now();
         self.job = Some(translate::start(settings.clone(), self.source.clone(), self.text.clone(), self.image_mode));
     }
 
     fn image(&self) -> &RgbaImage {
-        if self.original { &self.source.image } else { self.result.as_ref().unwrap_or(&self.source.image) }
+        self.result.as_ref().unwrap_or(&self.source.image)
+    }
+
+    fn reread(&mut self, language: String) {
+        let (tx,rx)=channel();
+        let source=self.source.clone();
+        std::thread::spawn(move || { let _=tx.send(ocr::recognize_document(&source.image,&language)); });
+        self.reading=Some(rx); self.scan_started=Instant::now();
+        self.result=None; self.translated.clear(); self.message.clear();
     }
 
     fn poll(&mut self, lang: Lang) {
+        if let Some(rx)=&self.reading {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty)=>return,
+                Ok(Ok(doc))=>{
+                    self.text=doc.text.clone();
+                    self.source=Arc::new(translate::Source {doc,image:self.source.image.clone()});
+                    if self.text.trim().is_empty() {self.message=t(lang,"ocr.empty").into();}
+                },
+                Ok(Err(e))=>self.message=e,
+                Err(_)=>self.message=t(lang,"ocr.empty").into(),
+            }
+            self.reading=None;
+        }
         let Some(job) = &self.job else { return };
         match job.try_recv() {
             Err(TryRecvError::Empty) => return,
@@ -122,12 +144,17 @@ pub struct LongShotState {
     pub last_sample: Instant,
     pub auto_scroll: bool,
     pub last_scroll: Instant,
+    pending_scroll: Option<Instant>,
+    end_detector: EndDetector,
+    no_matches: u8,
     pub stalled: bool,
     pub interval_ms: u64,
     pub step: i32,
     pub done: bool,
     pub cancel: bool,
 }
+
+fn startup_tip_window() -> Window {Window::named("gk-shot-startup-tip")}
 
 pub fn ocr_window() -> Window {
     Window::named("gk-shot-ocr")
@@ -183,6 +210,8 @@ impl WinHost for Ui<'_> {
 pub struct GkShotApp {
     pub cfg: AppConfig,
     pub updates: Updates,
+    pub media_runtime: Option<gk_media_runtime::Manager>,
+    media_ready: bool,
     pub key_input: String,
     pub lang: Lang,
     pub tab: Tab,
@@ -218,6 +247,8 @@ pub struct GkShotApp {
     quitting: bool,
     /// Whether the most recent tray menu language matches the current UI language.
     tray_lang: Lang,
+    startup_tip: Option<Instant>,
+    startup_tip_pending: bool,
 }
 
 impl GkShotApp {
@@ -230,6 +261,8 @@ impl GkShotApp {
         let mut app = Self {
             cfg,
             updates: Updates::new(Instant::now()),
+            media_runtime: crate::studio::runtime(),
+            media_ready: false,
             key_input: String::new(),
             lang,
             tab: Tab::Capture,
@@ -264,9 +297,11 @@ impl GkShotApp {
             main_open: true,
             quitting: false,
             tray_lang: Lang::Zh,
+            startup_tip: None, startup_tip_pending: false,
         };
         app.setup_shortcuts();
         app.setup_tray();
+        app.startup_tip_pending=app.cfg.start_in_tray && app.tray.is_some();
         if app.cfg.auto_start {
             let _ = set_autostart(true);
         }
@@ -467,6 +502,40 @@ impl GkShotApp {
         Self::main_options().visible(!(self.cfg.start_in_tray && self.tray.is_some()))
     }
 
+    fn startup_tip_ui(&mut self, ui: &mut Ui<'_>) {
+        let mut open=false;
+        ui.column().fill().p(14).gap(7).bg_surface().bordered().rounded(10).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.icon(cpui::IconName::Check).text_color(theme::SELECT);
+                ui.text(t(self.lang,"tray.started")).font_semibold();
+                ui.spacer();
+                if ui.button(t(self.lang,"common.close")).icon(cpui::IconName::Close).icon_only().tooltip(t(self.lang,"common.close")).small().ghost().clicked() {
+                    self.startup_tip=None; ui.close_window();
+                }
+            });
+            ui.text(t(self.lang,"tray.started_hint")).muted().text_sm();
+            if ui.button(t(self.lang,"tray.main")).small().ghost().clicked() {open=true;}
+        });
+        if open {self.startup_tip=None;ui.close_window();self.pending_actions.push(Action::MainWindow);}
+    }
+
+    fn tick_startup_tip(&mut self, app: &mut AppControl<'_>) {
+        if self.startup_tip_pending {
+            self.startup_tip_pending=false;
+            let area=capture::primary_work_area();
+            let scale=Self::system_scale();
+            app.open_window(startup_tip_window(),Options::new("GK-Shot · Tray")
+                .app_id("com.gk-shot.startup").theme(theme::app_theme())
+                .size(350.,130.).position((area.right() as f32/scale-366.).max(area.x as f32/scale),
+                    (area.bottom() as f32/scale-146.).max(area.y as f32/scale))
+                .decorations(false).resizable(false).always_on_top(true).skip_taskbar(true).focused(false));
+            self.startup_tip=Some(Instant::now()+Duration::from_secs(6));
+        }
+        if self.startup_tip.is_some_and(|until|Instant::now()>=until) {
+            app.close_window(startup_tip_window()); self.startup_tip=None;
+        }
+    }
+
     pub fn restore_pin_mouse(&mut self) {
         for pin in &mut self.pins {
             pin.click_through = false;
@@ -630,17 +699,12 @@ impl GkShotApp {
         let started = Instant::now();
         let (tx, rx) = channel();
         let language = self.cfg.ocr_language.clone();
-        let settings = self.cfg.translation.clone();
         std::thread::spawn(move || {
             let result = (|| {
-                if qr_code { return qr::decode(&img).map(ScanResult::Qr); }
+                if qr_code { return qr::decode(&img).map(|text| ScanResult::Qr { image: img, text }); }
                 let doc = ocr::recognize_document(&img, &language)?;
                 let source = Arc::new(translate::Source { doc, image: img });
-                let translated = if in_place && !source.doc.text.trim().is_empty() {
-                    Some(translate::start(settings, source.clone(), source.doc.text.clone(), true)
-                        .recv_timeout(Duration::from_secs(90)).map_err(|_| "Translation timed out".to_string())??)
-                } else { None };
-                Ok(ScanResult::Text { source, translated, image_mode: in_place })
+                Ok(ScanResult::Text { source, image_mode: in_place })
             })();
             let _ = tx.send(result);
         });
@@ -698,8 +762,8 @@ impl GkShotApp {
                 ui.request_repaint();
                 return;
             }
-            ov.pointer_over_controls = ov.phase_is_edit() && input.pointer.is_some_and(|(x,y)| {
-                let r = ov.toolbar_bounds.unwrap_or(Rect::new(ov.toolbar_at.0,ov.toolbar_at.1,665.,178.));
+            ov.pointer_over_controls = ov.phase_is_edit() && !ov.is_adjusting_selection() && input.pointer.is_some_and(|(x,y)| {
+                let r = ov.toolbar_bounds.unwrap_or_else(|| ov.toolbar_rect());
                 x >= r.x && x <= r.x+r.w && y >= r.y && y <= r.y+r.h
             });
             let mut outcome = ov.handle_input(&input);
@@ -707,21 +771,20 @@ impl GkShotApp {
             ui.stack().size(ww, wh).children(|ui| {
                 ui.custom_area(TAG_OVERLAY, ww, wh).opaque();
                 if ov.phase_is_edit() && ov.editor.is_some() {
-                    let mut at = ov.toolbar_at;
-                    let mut cmds: Vec<EditorCmd> = Vec::new();
-                    let (_, response) = ui.floating_panel(&mut at).w(665.0).children_with_response(|ui| {
-                        if let Some(ed) = ov.editor.as_mut() {
-                            cmds = ed.toolbar_ui(ui, lang);
-                        }
-                    });
+                    ov.place_toolbar();
+                    let r = ov.toolbar_rect();
+                    let mut cmds = Vec::new();
+                    let (_, response) = ui.column().absolute().left(r.x).top(r.y).w(r.w)
+                        .p(6).gap(4).rounded(8).bg_surface().bordered().shadow_md().children_with_response(|ui| {
+                            cmds = ov.editor.as_mut().unwrap().toolbar_ui(ui, lang);
+                        });
                     ov.toolbar_bounds = Some(response.rect());
-                    ov.toolbar_at = at;
                     toolbar_cmd = cmds.into_iter().next();
-                }
-                if let Some(ed) = ov.editor.as_mut() {
-                    if ed.is_editing_text() {
-                        ed.text_popup_ui(ui, lang);
-                    }
+                    let view = ov.editor_rect();
+                    let ed = ov.editor.as_mut().unwrap();
+                    let k = view.w / ed.width() as f32;
+                    ed.text_popup_ui(ui, lang, (view.x, view.y), k, view);
+                    if let Some(cursor) = ov.selection_cursor() { ui.set_cursor(cursor); }
                 }
             });
             if outcome.is_none() {
@@ -788,6 +851,8 @@ impl GkShotApp {
                 let screen_pos = (ov.origin.0 + sel.x, ov.origin.1 + sel.y);
                 let img = ed.bake();
                 match cmd {
+                    EditorCmd::Rotate => { self.overlay.as_mut().unwrap().rotate_clockwise(); }
+                    EditorCmd::LongShot => { self.handle_overlay_outcome(OverlayOutcome::LongShot(sel), host); }
                     EditorCmd::Copy => {
                         self.close_overlay(host);
                         self.copy_image_action(img);
@@ -847,6 +912,8 @@ impl GkShotApp {
         let base = image::imageops::crop_imm(&*ov.image, sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32).to_image();
         self.longshot = Some(LongShotState {
             rect,
+            end_detector: EndDetector::new(&base),
+            pending_scroll: None, no_matches: 0,
             stitcher: Stitcher::new(Direction::Vertical, base),
             last_sample: Instant::now() - Duration::from_millis(self.cfg.longshot_interval_ms),
             auto_scroll: false,
@@ -870,29 +937,40 @@ impl GkShotApp {
     fn tick_longshot(&mut self, app: &mut AppControl<'_>) {
         let Some(ls) = self.longshot.as_mut() else { return };
         let now = Instant::now();
-        if ls.auto_scroll && now.duration_since(ls.last_scroll) >= Duration::from_millis(ls.interval_ms) {
-            ls.last_scroll = now;
-            let cx = ls.rect.x + ls.rect.w / 2;
-            let cy = ls.rect.y + ls.rect.h / 2;
-            let (ox, oy) = capture::cursor_pos();
-            capture::set_cursor_pos(cx, cy);
+        // Wait for smooth scrolling to settle before comparing and stitching.
+        let settled=ls.pending_scroll.is_some_and(|at| now.duration_since(at)>=Duration::from_millis(240));
+        let sample=if ls.auto_scroll {settled} else {now.duration_since(ls.last_sample)>=Duration::from_millis(ls.interval_ms)};
+        if sample && !ls.done && !ls.cancel {
+            ls.last_sample=now;
+            ls.pending_scroll=None;
+            match capture::capture_rect(ls.rect.x,ls.rect.y,ls.rect.w,ls.rect.h,false) {
+                Ok(frame)=>{
+                    let stable=ls.end_detector.observe(&frame);
+                    let result=if stable {StitchResult::NoChange} else {ls.stitcher.feed(&frame)};
+                    match result {
+                        StitchResult::Appended(_)=>{ls.stalled=false;ls.no_matches=0;},
+                        StitchResult::NoChange=>{},
+                        StitchResult::NoMatch=>{
+                            ls.stalled=true; ls.no_matches=ls.no_matches.saturating_add(1);
+                            if ls.auto_scroll && ls.no_matches>=4 {ls.auto_scroll=false;}
+                        },
+                        StitchResult::Limit=>ls.done=true,
+                    }
+                    if ls.auto_scroll && ls.end_detector.reached_end() {ls.done=true;}
+                },
+                Err(_)=>{ls.auto_scroll=false;ls.stalled=true;},
+            }
+        }
+        if ls.auto_scroll && ls.pending_scroll.is_none() && !ls.done && !ls.cancel
+            && now.duration_since(ls.last_scroll)>=Duration::from_millis(ls.interval_ms.max(300)) {
+            let (ox,oy)=capture::cursor_pos();
+            capture::set_cursor_pos(ls.rect.x+ls.rect.w/2,ls.rect.y+ls.rect.h/2);
+            // Allow Windows to route the wheel to the selected viewport.
             std::thread::sleep(Duration::from_millis(8));
             capture::send_wheel(-ls.step);
             std::thread::sleep(Duration::from_millis(8));
-            capture::set_cursor_pos(ox, oy);
-        }
-        if now.duration_since(ls.last_sample) >= Duration::from_millis(ls.interval_ms) {
-            ls.last_sample = now;
-            if let Ok(frame) = capture::capture_rect(ls.rect.x, ls.rect.y, ls.rect.w, ls.rect.h, false) {
-                if frame.width() == ls.stitcher.acc.width() {
-                    match ls.stitcher.feed(&frame) {
-                        StitchResult::Appended(_) => ls.stalled = false,
-                        StitchResult::NoChange => {}
-                        StitchResult::NoMatch => ls.stalled = true,
-                        StitchResult::Limit => ls.done = true,
-                    }
-                }
-            }
+            capture::set_cursor_pos(ox,oy);
+            ls.last_scroll=Instant::now(); ls.pending_scroll=Some(ls.last_scroll);
         }
         if ls.done || ls.cancel {
             let ls = self.longshot.take().expect("longshot present");
@@ -947,6 +1025,7 @@ impl GkShotApp {
         }
         if toggle_auto {
             ls.auto_scroll = !ls.auto_scroll;
+            ls.end_detector.reset(); ls.pending_scroll=None; ls.no_matches=0; ls.stalled=false;
             ls.last_scroll = Instant::now() - Duration::from_millis(ls.interval_ms);
         }
         if finish {
@@ -1077,76 +1156,87 @@ impl GkShotApp {
         let lang = self.lang;
         let Some(mut dlg) = self.ocr_dialog.take() else { ui.close_window(); return };
         dlg.poll(lang);
-        let busy = dlg.job.is_some();
+        let busy = dlg.job.is_some() || dlg.reading.is_some();
         let (ww, wh) = ui.window_size();
+        let pane_w = (ww - 52.) / 2.;
+        let content_h = (wh - 166.).max(180.);
         let mut close = ui.key_pressed(Key::Escape);
-        ui.column().fill().p(18).gap(12).children(|ui| {
+        ui.column().fill().p(18).gap(10).children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                for (image, key) in [(false, "tr.compare"), (true, "tr.picture")] {
-                    let button = ui.button(t(lang, key)).disabled(busy);
-                    let button = if image == dlg.image_mode { button.primary() } else { button.ghost() };
-                    if button.clicked() { dlg.image_mode = image; }
-                }
-                ui.spacer();
-                ui.text(t(lang, "tr.target")).muted().text_sm();
-                if ui.select(&mut self.cfg.translation.target, translate::LANGUAGES).w(130.0).disabled(busy).changed() {
-                    self.cfg.save();
-                    dlg.translated.clear(); dlg.result = None; dlg.original = false;
-                }
-                let label = if busy { "tr.busy" } else { "tr.action" };
-                if ui.button(t(lang, label)).primary().disabled(busy || (!dlg.image_mode && dlg.text.trim().is_empty())).clicked() {
-                    dlg.run(&self.cfg.translation);
-                }
-            });
-            if dlg.image_mode {
-                ui.column().w_fill().h_fill().items_center().justify_center().rounded(10).bg_surface().children(|ui| {
-                    let image = dlg.image();
-                    let (w, h) = (image.width() as f32, image.height() as f32);
-                    let scale = ((ww - 44.0) / w).min((wh - 160.0) / h).min(2.0);
-                    ui.custom_area(TAG_OCR_IMAGE, w * scale, h * scale);
-                });
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    if ui.button(t(lang, if dlg.original { "tr.picture" } else { "tr.original" })).outline().disabled(dlg.result.is_none()).clicked() {
-                        dlg.original = !dlg.original;
-                    }
+                if !dlg.qr {
+                    ui.text(t(lang,"ocr.language")).muted().text_sm();
+                    let options=ocr::language_options(lang);
+                    if ui.select(&mut self.cfg.ocr_language,&options).w(150.).disabled(busy).changed() { self.cfg.save(); }
+                    if ui.button(t(lang,"ocr.reread")).outline().small().disabled(busy).clicked() { dlg.reread(self.cfg.ocr_language.clone()); }
                     ui.spacer();
-                    if ui.button(t(lang, "editor.copy")).primary().clicked() { self.copy_image_action(dlg.image().clone()); }
-                    if ui.button(t(lang, "editor.save")).outline().clicked() { self.save_image_action(dlg.image().clone(), true); }
-                    if ui.button(t(lang, "editor.pin")).outline().clicked() { self.add_pin_image(ui, dlg.image().clone(), capture::cursor_pos()); close = true; }
-                    if ui.button(t(lang, "common.close")).ghost().clicked() { close = true; }
+                    ui.text(t(lang,"tr.target")).muted().text_sm();
+                    if ui.select(&mut self.cfg.translation.target,translate::LANGUAGES).w(130.).disabled(busy).changed() {
+                        self.cfg.save(); dlg.translated.clear(); dlg.result=None;
+                    }
+                    if ui.button(t(lang,if busy {"tr.busy"} else {"tr.action"})).primary()
+                        .disabled(busy || dlg.text.trim().is_empty()).clicked() { dlg.run(&self.cfg.translation); }
+                } else { ui.text(t(lang,"editor.qr")).font_semibold(); }
+            });
+            ui.row().w_fill().gap(16).children(|ui| {
+                ui.column().w(pane_w).gap(8).children(|ui| {
+                    ui.text(t(lang,"ocr.screenshot")).font_semibold();
+                    ui.column().w_fill().h(content_h).rounded(8).bg_surface().bordered().children(|ui| {
+                        ui.custom_area(TAG_OCR_SOURCE,pane_w-2.,content_h-2.);
+                    });
                 });
-            } else {
-                ui.grid_cols(2).w_fill().gap(14).children(|ui| {
-                    for (idx, (title, text)) in [("tr.source", &mut dlg.text), ("tr.result", &mut dlg.translated)].into_iter().enumerate() {
-                        ui.key(idx, |ui| {
-                            ui.column().w_fill().gap(10).children(|ui| {
-                                ui.text(t(lang, title)).font_semibold();
-                                let field = ui.textarea(text).w_fill().h(wh - 192.0);
-                                let field = if busy || idx == 1 { field.read_only() } else { field };
-                                if field.changed() && idx == 0 {
-                                    dlg.message = t(lang, "tr.edited").into();
-                                }
-                                ui.row().gap(8).children(|ui| {
-                                    if ui.button(t(lang, "ocr.copy")).outline().disabled(text.is_empty()).clicked() {
-                                        dlg.message = clipboard::copy_text(text).map(|_| t(lang, "common.copied").to_string()).unwrap_or_else(|e| e);
-                                    }
-                                    if ui.button(t(lang, "ocr.pin")).ghost().disabled(text.is_empty()).clicked() {
-                                        self.add_pin_text(ui, text.clone(), capture::cursor_pos()); close = true;
-                                    }
-                                });
-                            });
+                ui.column().w(pane_w).gap(8).children(|ui| {
+                    ui.row().w_fill().gap(6).items_center().h(22.).children(|ui| {
+                        if dlg.qr { ui.text(t(lang,"editor.qr")).font_semibold(); }
+                        else {
+                            for (image,key) in [(false,"tr.compare"),(true,"tr.picture")] {
+                                let b=ui.button(t(lang,key)).small().disabled(busy);
+                                let b=if image==dlg.image_mode {b.primary()} else {b.ghost()};
+                                if b.clicked() {dlg.image_mode=image;}
+                            }
+                        }
+                    });
+                    if dlg.image_mode {
+                        ui.column().w_fill().h(content_h).rounded(8).bg_surface().bordered().children(|ui| {
+                            ui.custom_area(TAG_OCR_IMAGE,pane_w-2.,content_h-2.);
+                        });
+                    } else {
+                        let translated=!dlg.translated.is_empty() || dlg.job.is_some();
+                        let field_h=if translated {(content_h-62.)/2.} else {content_h-26.};
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            ui.text(t(lang,"tr.source")).muted().text_sm();
+                            let field=ui.textarea(&mut dlg.text).w_fill().h(field_h);
+                            let field=if busy {field.read_only()} else {field};
+                            if field.changed() {dlg.message=t(lang,"tr.edited").into();}
+                            if translated {
+                                ui.text(t(lang,"tr.result")).muted().text_sm();
+                                ui.textarea(&mut dlg.translated).w_fill().h(field_h).read_only();
+                            }
                         });
                     }
                 });
-            }
-            let note = if busy { t(lang,"tr.busy") } else if !dlg.message.is_empty() { &dlg.message }
-                else if dlg.image_mode && (dlg.original || dlg.result.is_none()) { t(lang,"tr.original") } else { t(lang,"tr.privacy") };
-            ui.text(note).muted().text_sm();
+            });
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let note=if dlg.reading.is_some() {t(lang,"ocr.running")} else if dlg.job.is_some() {t(lang,"tr.busy")}
+                    else if !dlg.message.is_empty() {&dlg.message} else {t(lang,"tr.privacy")};
+                ui.text(note).muted().text_sm().w(pane_w);
+                if dlg.image_mode {
+                    if ui.button(t(lang,"editor.copy")).primary().disabled(busy || dlg.result.is_none()).clicked() {self.copy_image_action(dlg.image().clone());}
+                    if ui.button(t(lang,"editor.save")).outline().disabled(busy || dlg.result.is_none()).clicked() {self.save_image_action(dlg.image().clone(),true);}
+                    if ui.button(t(lang,"editor.pin")).ghost().disabled(busy || dlg.result.is_none()).clicked() {self.add_pin_image(ui,dlg.image().clone(),capture::cursor_pos());close=true;}
+                } else {
+                    for (idx,text) in [&dlg.text,&dlg.translated].into_iter().enumerate() {
+                        if idx==1 && text.is_empty() {continue;}
+                        let label=if idx==0 {"ocr.copy_source"} else {"ocr.copy_translated"};
+                        if ui.button(t(lang,label)).small().outline().disabled(text.is_empty() || busy).clicked() {
+                            dlg.message=clipboard::copy_text(text).map(|_|t(lang,"common.copied").to_string()).unwrap_or_else(|e|e);
+                        }
+                    }
+                    let text=if dlg.translated.is_empty() {&dlg.text} else {&dlg.translated};
+                    if ui.button(t(lang,"ocr.pin")).small().ghost().disabled(text.is_empty() || busy).clicked() {self.add_pin_text(ui,text.clone(),capture::cursor_pos());close=true;}
+                }
+            });
         });
-        if close { ui.close_window(); } else {
-            self.ocr_dialog = Some(dlg);
-            ui.request_repaint_after(Duration::from_millis(100));
-        }
+        if close {ui.close_window();} else {self.ocr_dialog=Some(dlg);ui.request_repaint_after(Duration::from_millis(100));}
     }
 
     // -----------------------------------------------------------------------
@@ -1167,9 +1257,10 @@ impl GkShotApp {
                 ui.custom_area(TAG_EDITOR, ww, wh).opaque();
                 let input = UiInput::from_cpui(ui.input());
 
-                // Fit the image below the floating toolbar.
+                // Fit the image below the compact toolbar.
                 let margin = 14.0_f32;
-                let top = 168.0_f32;
+                let pw = (ww - 20.0).clamp(200.0, 720.0);
+                let top = win.editor.toolbar_height(pw) + 24.;
                 let avail_w = (ww - margin * 2.0).max(50.0);
                 let avail_h = (wh - top - margin).max(50.0);
                 let iw = win.editor.width() as f32;
@@ -1197,12 +1288,11 @@ impl GkShotApp {
                     }
                 }
                 if win.editor.is_editing_text() {
-                    win.editor.text_popup_ui(ui, lang);
+                    win.editor.text_popup_ui(ui, lang, origin, k, Rect::new(origin.0, origin.1, iw*k, ih*k));
                 }
-                let mut at = (10.0, 10.0);
                 let mut cmds: Vec<EditorCmd> = Vec::new();
-                let pw = (ww - 20.0).clamp(420.0, 720.0);
-                ui.floating_panel(&mut at).w(pw).children(|ui| {
+                ui.column().absolute().left(10.).top(10.).w(pw).p(6).gap(4)
+                    .rounded(8).bg_surface().bordered().shadow_sm().children(|ui| {
                     cmds = win.editor.toolbar_ui(ui, lang);
                 });
                 if let Some(c) = cmds.into_iter().next() {
@@ -1213,6 +1303,8 @@ impl GkShotApp {
         }
         if let Some(c) = cmd {
             match c {
+                EditorCmd::Rotate => win.editor.rotate_clockwise(),
+                EditorCmd::LongShot => {},
                 EditorCmd::Copy => {
                     let img = win.editor.bake();
                     self.copy_image_action(img);
@@ -1232,6 +1324,7 @@ impl GkShotApp {
                     if win.editor.scanning.is_none() {
                         let started = self.start_scan(img, c == EditorCmd::Translate, false, Some(win.window));
                         win.editor.scanning = Some(started);
+                        win.editor.message.clear();
                         win.editor.scan_label = t(lang, if c == EditorCmd::Translate { "tr.busy" } else { "ocr.running" }).into();
                     }
                 }
@@ -1239,6 +1332,7 @@ impl GkShotApp {
                     let img = win.editor.bake();
                     if win.editor.scanning.is_none() {
                         win.editor.scanning = Some(self.start_scan(img, false, true, Some(win.window)));
+                        win.editor.message.clear();
                         win.editor.scan_label = t(lang, "editor.qr").into();
                     }
                 }
@@ -1341,7 +1435,7 @@ impl GkShotApp {
                 if let Some(ed) = editor.filter(|ed| ed.scanning == Some(pending.started)) {
                     ed.scanning = None;
                     ed.message = match &result {
-                        Ok(ScanResult::Qr(text)) => text.clone(),
+                        Ok(ScanResult::Qr { text, .. }) => text.clone(),
                         Ok(ScanResult::Text { source, .. }) if source.doc.text.trim().is_empty() => t(self.lang,"ocr.empty").into(),
                         Err(e) => e.clone(), _ => String::new()
                     };
@@ -1355,24 +1449,33 @@ impl GkShotApp {
             // A canceled capture must never reopen itself when the worker finishes.
             if !active { continue; }
             match result {
-                Ok(ScanResult::Qr(text)) => {
-                    let _ = clipboard::copy_text(&text);
-                    self.toast(tf(self.lang, "qr.copied", &[("text", &text)]), NoticeKind::Ok);
-                }
-                Ok(ScanResult::Text { source, translated, image_mode }) if !source.doc.text.trim().is_empty() => {
-                    let (text, result) = translated.map(|v| (v.text, v.image)).unwrap_or_default();
-                    self.ocr_dialog = Some(OcrDialogState {
-                        text: source.doc.text.clone(), source, translated: text, result,
-                        message: String::new(), job: None, scan_started: Instant::now(), image_mode, original: false,
-                    });
+                Ok(scan) => {
+                    let mut dlg = match scan {
+                        ScanResult::Qr { image, text } => {
+                            let message=clipboard::copy_text(&text).map(|_|t(self.lang,"common.copied").to_string()).unwrap_or_else(|e|e);
+                            OcrDialogState {
+                                source: Arc::new(translate::Source { doc: ocr::Document::default(), image }),
+                                text, translated: String::new(), result: None, job: None, reading: None,
+                                scan_started: Instant::now(), image_mode: false, qr: true, message,
+                            }
+                        },
+                        ScanResult::Text { source, image_mode } => {
+                            let message=if source.doc.text.trim().is_empty() {t(self.lang,"ocr.empty").to_string()} else {String::new()};
+                            OcrDialogState {
+                                text: source.doc.text.clone(), source, translated: String::new(), result: None,
+                                message, job: None, reading: None, scan_started: Instant::now(), image_mode, qr: false,
+                            }
+                        }
+                    };
+                    if dlg.image_mode && !dlg.text.trim().is_empty() {dlg.run(&self.cfg.translation);}
+                    self.ocr_dialog = Some(dlg);
                     if pending.target == Some(crate::overlay::overlay_window()) { self.close_overlay(app); }
                     if !app.windows().contains(&ocr_window()) {
                         app.open_window(ocr_window(), Options::new(format!("GK-Shot — {}", t(self.lang, "ocr.window")))
-                            .app_id("com.gk-shot.ocr").theme(theme::app_theme()).size(920.0, 590.0)
-                            .min_size(760.0, 400.0).resizable(true));
+                            .app_id("com.gk-shot.ocr").theme(theme::app_theme()).size(1040.0, 650.0)
+                            .min_size(860.0, 480.0).resizable(true));
                     } else { app.focus_window(ocr_window()); }
                 }
-                Ok(_) => self.toast(t(self.lang, "ocr.empty"), NoticeKind::Err),
                 Err(e) => self.error_toast("ocr.fail", &e),
             }
         }
@@ -1528,6 +1631,8 @@ impl App for GkShotApp {
             self.overlay_ui(ui);
         } else if window == ocr_window() {
             self.ocr_ui(ui);
+        } else if window == startup_tip_window() {
+            self.startup_tip_ui(ui);
         } else if window == longshot_window() {
             self.longshot_ui(ui);
         } else if window == record_window() {
@@ -1557,11 +1662,14 @@ impl App for GkShotApp {
                     frame.bounds(),
                 );
             }
-        } else if tag == TAG_OCR_IMAGE {
+        } else if tag == TAG_OCR_IMAGE || tag == TAG_OCR_SOURCE {
             if let Some(dlg) = &self.ocr_dialog {
-                let image = dlg.image();
-                frame.pixels_scaled(rect, image.width(), image.height(), image.as_raw(), frame.bounds());
-                if dlg.job.is_some() { theme::paint_scan(frame, rect, dlg.scan_started.elapsed().as_secs_f32(), t(self.lang,"tr.busy"), frame.bounds()); }
+                let image = if tag == TAG_OCR_SOURCE { &dlg.source.image } else { dlg.image() };
+                let k = (rect.w/image.width() as f32).min(rect.h/image.height() as f32).min(2.0);
+                let r = Rect::new(rect.x+(rect.w-image.width() as f32*k)/2., rect.y+(rect.h-image.height() as f32*k)/2.,
+                    image.width() as f32*k,image.height() as f32*k);
+                frame.pixels_scaled(r, image.width(), image.height(), image.as_raw(), rect);
+                if (tag == TAG_OCR_IMAGE && dlg.job.is_some()) || (tag==TAG_OCR_SOURCE && dlg.reading.is_some()) { theme::paint_scan(frame, r, dlg.scan_started.elapsed().as_secs_f32(), t(self.lang,"tr.busy"), rect); }
             }
         } else if tag & TAG_PIN_MASK == TAG_PIN_BASE {
             let id = (tag & !TAG_PIN_MASK) as u64;
@@ -1592,8 +1700,13 @@ impl App for GkShotApp {
             });
         }
 
+        self.tick_startup_tip(app);
         self.poll_desktop_events(app);
         self.poll_channels(app);
+        if !self.media_ready && self.media_runtime.as_ref().is_some_and(|runtime|runtime.status().ready()) {
+            self.media_ready=true;
+            self.thumbs.clear();
+        }
         self.thumbs.poll();
         if self.updates.poll() {
             let msg = self.updates.status(self.lang);
@@ -1623,5 +1736,88 @@ impl App for GkShotApp {
             self.main_open = false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    fn fixture() -> GkShotApp {
+        let (rec_tx,rec_rx)=channel();
+        GkShotApp {
+            cfg:AppConfig::default(),updates:Updates::new(Instant::now()),media_runtime:None,media_ready:false,key_input:String::new(),
+            lang:Lang::Zh,tab:Tab::Capture,history:History::default(),history_filter:None,history_checked:Instant::now(),
+            thumbs:crate::thumbnails::Thumbnails::new(),toasts:Vec::new(),next_toast_id:1,
+            overlay:None,pins:Vec::new(),next_pin_id:0,editor_win:None,next_editor_id:0,ocr_dialog:None,
+            ocr_pending:Vec::new(),longshot:None,recording:None,rec_tx,rec_rx,rec_encoding:None,
+            shortcuts:None,shortcut_map:HashMap::new(),tray:None,instance:None,bg_started:false,
+            pending_actions:Vec::new(),hotkey_capture:None,hotkey_draft:String::new(),hotkey_listening:false,
+            hotkey_error:None,main_open:true,quitting:false,tray_lang:Lang::Zh,startup_tip:None,startup_tip_pending:false,
+        }
+    }
+    struct Preview {app:GkShotApp,source:Option<Rect>,result:Option<Rect>,tip:bool}
+    impl App for Preview {
+        fn ui(&mut self,ui:&mut Ui<'_>) {
+            if self.tip {self.app.startup_tip_ui(ui);} else {self.app.ocr_ui(ui);}
+        }
+        fn paint(&mut self,tag:u32,frame:&mut Frame<'_>,rect:Rect) {
+            if tag==TAG_OCR_SOURCE {self.source=Some(rect);}
+            if tag==TAG_OCR_IMAGE {self.result=Some(rect);}
+            self.app.paint(tag,frame,rect);
+        }
+    }
+    fn save(target:&cpui::Offscreen,name:&str) {
+        let s=target.snapshot();
+        let image=RgbaImage::from_fn(s.width,s.height,|x,y| {
+            let p=s.pixels[(y*s.width+x) as usize];image::Rgba([(p>>16) as u8,(p>>8) as u8,p as u8,(p>>24) as u8])
+        });
+        std::fs::create_dir_all("target/capture-ui-validation").unwrap();
+        image.save(format!("target/capture-ui-validation/{name}.png")).unwrap();
+    }
+    #[test]
+    fn recognition_results_always_show_the_original_on_the_left() {
+        let mut image=RgbaImage::from_pixel(640,300,image::Rgba([236,242,251,255]));
+        crate::shape::draw_text(&mut image,"Hello world\nScreen capture and translation",Pt::new(24.,42.),30.,Color::hex(0x253951));
+        for (name,image_mode,qr) in [("ocr",false,false),("translation",true,false),("qrcode",false,true)] {
+            let mut app=fixture();
+            let source=Arc::new(translate::Source {doc:ocr::Document::default(),image:image.clone()});
+            let mut result=image.clone();crate::shape::draw_text(&mut result,"你好，世界",Pt::new(24.,155.),30.,Color::hex(0x2f6bff));
+            app.ocr_dialog=Some(OcrDialogState {source,text:if qr {"https://github.com/GuoKe416/GK-Shot".into()} else {"Hello world\nScreen capture and translation".into()},
+                translated:if qr {String::new()} else {"你好，世界\n截图与翻译".into()},result:Some(result),job:None,reading:None,scan_started:Instant::now(),image_mode,qr,message:String::new()});
+            let mut preview=Preview {app,source:None,result:None,tip:false};
+            let mut ctx=cpui::Context::new(theme::app_theme());
+            let mut target=cpui::Offscreen::new(1040.,650.,1.25).unwrap();
+            for _ in 0..3 {ctx.frame(&mut target,&mut preview);}
+            let left=preview.source.expect("Source screenshot must stay visible");
+            assert!(left.x<520. && left.w>400. && left.x+left.w<530.);
+            if image_mode {let right=preview.result.unwrap();assert!(right.x>left.x+left.w);assert!(right.x+right.w<=1040.);}
+            save(&target,name);
+        }
+        let mut preview=Preview {app:fixture(),source:None,result:None,tip:true};
+        let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(350.,130.,1.25).unwrap();
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"startup-tray");
+    }
+    #[test]
+    fn video_component_progress_is_visible_at_the_bottom() {
+        struct DownloadPreview(gk_media_runtime::Status);
+        impl App for DownloadPreview {
+            fn ui(&mut self,ui:&mut Ui<'_>) {
+                ui.column().fill().children(|ui| {
+                    ui.row().w_fill().p(20).children(|ui| {ui.text("GK-Shot").font_semibold();});
+                    ui.spacer();
+                    crate::main_window::media_download_panel(ui,Lang::Zh,&self.0);
+                    ui.row().w_fill().px(20).py(9).children(|ui| {ui.spacer();ui.text(concat!("v",env!("CARGO_PKG_VERSION"),"  ·  开发者 GuoKe")).muted().text_size(11.);});
+                });
+            }
+        }
+        let total = gk_media_runtime::manifest().archive_bytes;
+        for (name,status) in [("video-download",gk_media_runtime::Status::Downloading {received:total/2,total}),
+            ("video-download-failed",gk_media_runtime::Status::Failed("Network unavailable".into()))] {
+            let mut preview=DownloadPreview(status);
+            let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(980.,660.,1.25).unwrap();
+            for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,name);
+            let s=target.snapshot();
+            assert_eq!((s.width,s.height),(1225,825));
+        }
     }
 }

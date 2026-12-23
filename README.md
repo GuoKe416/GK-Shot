@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Windows 截图与录屏工具，支持贴图置顶、离线中英文 OCR 和智能缩放剪辑。</strong>
+  <strong>Windows 截图与录屏工具，支持贴图置顶、离线 11 语言 OCR 和智能缩放剪辑。</strong>
 </p>
 
 <p align="center">
@@ -29,18 +29,18 @@
 2. 安装版直接运行安装向导；便携版请完整解压到新目录，保留 `ocr` 和 `studio` 文件夹，双击 **`GK-Shot.exe`**。无需单独安装 Node.js 或 Python。
 3. 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> 框选屏幕。按 <kbd>Enter</kbd> 复制，或按 <kbd>Shift</kbd> + <kbd>Enter</kbd> 将截图钉在屏幕上。
 
-> 录屏工作室使用系统的 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)。若系统缺少该组件，请安装常青版（Evergreen）。中英文 OCR 模型随包提供；首次生成视频字幕时需联网下载语音模型。
+> 录屏工作室使用系统的 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)。若系统缺少该组件，请安装常青版（Evergreen）。11 种语言的 OCR 模型随包提供。安装和启动不会自动下载视频组件；首次使用录屏或视频编辑时，会提示确认下载约 49.4 MiB 的组件，确认后主窗口底部显示下载进度。优先使用 npmmirror 国内镜像，失败后切换同文件的 GitHub 备用源；支持断点续传、校验和重试，后续使用复用本地缓存。取消下载仍可正常截图与 OCR；实际速度取决于网络。首次生成视频字幕还需下载语音模型。
 
 ## 截图与识字
 
 | 场景 | 操作 |
 | --- | --- |
 | 对照两份资料 | 框选参考内容后钉在屏幕上，拖动到合适位置，调整缩放和透明度。需要操作下层窗口时可开启鼠标穿透。 |
-| 提取图片里的文字 | 按 `Ctrl+Alt+O` 框选文字，识别后直接复制或贴为文字。中英文默认由本地 RapidOCR 与 PP-OCRv4 处理。 |
+| 提取图片里的文字 | 按 `Ctrl+Alt+O` 框选文字，识别后直接复制或贴为文字。11 种语言由本地 RapidOCR 与 PP-OCRv5 处理，无需安装 Windows OCR 语言包。 |
 | 说明操作步骤 | 用箭头、序号、高亮和文字标出重点，用马赛克或模糊遮挡敏感信息。 |
-| 保存长页面 | 按 `Ctrl+Alt+S` 选取滚动区域，连续捕捉并拼接内容。 |
+| 保存长页面 | 按 `Ctrl+Alt+S` 选取滚动区域，连续捕捉并拼接内容；自动滚动会等待页面稳定，连续无新内容时自动完成，持续无法拼接时暂停。 |
 
-截图编辑工具使用图标，悬停可查看功能。识字、图中翻译和二维码处理时，图片上显示扫描光带，窗口保持显示；选区后随时按 `Esc` 退出。文字贴图会按实际字形计算背景留白，悬停时在内容外部右上角显示复制和移除图标。
+截图编辑采用紧凑图标工具栏，悬停可查看功能。选区完成后默认为移动状态，可拖动区域改变位置，拖动边框或八个手柄调整大小；按 `V` 返回移动模式。选择文字工具后，在选区中点击即可直接输入，按 `Enter` 或点击输入框外提交。工具栏还提供顺时针 90° 旋转、保存文件和滚动截图入口。识字、图中翻译和二维码处理时，图片上显示扫描光带，窗口保持显示；选区后随时按 `Esc` 退出。文字贴图会按实际字形计算背景留白，悬停时在内容外部右上角显示复制和移除图标。
 
 <details>
 <summary>查看截图主窗口</summary>
@@ -51,8 +51,9 @@
 
 ## 截图翻译
 
-- **图中翻译**：框选后点击工具栏的「翻译」，在原文字位置查看译文。可切换原图、复制、保存或钉在屏幕上。
-- **文字对照**：按 `Ctrl+Alt+O` 框选，在左侧校对识别结果，再点击「翻译」，在右侧查看、复制或钉住译文。
+- **图中翻译**：框选后点击工具栏的「翻译」，在原文字位置查看译文。左侧保留原图，右侧显示译图，可复制、保存或钉在屏幕上。
+- **文字对照**：按 `Ctrl+Alt+O` 框选，左侧保留截图，右侧校对原文；点击「翻译」后，右侧分区显示原文与译文，可分别复制或贴为文字。二维码识别也采用左图右结果布局。
+- **识别语言**：简体中文、繁體中文、英语、日语、韩语、法语、德语、西班牙语、葡萄牙语、意大利语和俄语均有内置离线模型。在「设置 → 文字识别」选择默认语言，或在结果窗口切换「原文语言」后点击「重新识别」。通用模式适合中、繁、英、日混合文字，其他语言请选择对应项。
 - **语言与服务**：「设置 → 翻译」中可选 11 种目标语言，默认简体中文。识别在本地完成，翻译时只发送文字，默认使用微软 Edge 网页翻译接口，服务可用性以微软为准。「设置 → 通用」单独控制界面语言。
 
 <details>
@@ -108,7 +109,7 @@
 
 **如何升级，配置和录屏存在哪里？**
 
-启动 1 分钟后自动检查更新，此后每 24 小时检查一次，也可在「设置 → 软件更新」手动检查。退出旧版后，运行新版安装包或把便携版解压到新目录。保留原始录屏文件及同目录下的光标、摄像头和会话数据，方便后续编辑。跨版本升级时，编辑器主题等本地偏好可能需要重新设置。
+启用「启动后最小化到托盘」时，会显示短暂启动提示，点击可打开主窗口。启动 1 分钟后自动检查更新，此后每 24 小时检查一次，也可在「设置 → 软件更新」手动检查。退出旧版后，运行新版安装包或把便携版解压到新目录。保留原始录屏文件及同目录下的光标、摄像头和会话数据，方便后续编辑。跨版本升级时，编辑器主题等本地偏好可能需要重新设置。
 
 | 内容 | 默认位置 |
 | --- | --- |
@@ -136,12 +137,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 截图主程序和工作室桌面宿主由 Rust 实现。工作室使用系统 WebView2 展示 React 编辑器，随包提供的 Node.js 服务负责项目管理与原生音视频组件的调用。
 
+标准安装包与便携包均不内置 FFmpeg。固定版本、压缩包与文件校验值记录在 `media-runtime/ffmpeg-runtime.json`，下载后保存在 `%LOCALAPPDATA%/GK-Shot/runtimes/`。组件准备由两个宿主共用的 Rust 模块完成，不需要管理员权限或用户手动配置。后端仍依赖随包 Node.js，尚未完成全量 Rust 迁移。
+
 ## 许可与致谢
 
 由 [GuoKe](https://github.com/GuoKe416) 开发维护。主程序采用 [MITNC-1.0](LICENSE)，包含特定使用限制。第三方组件沿用各自的许可：
 
 - 录屏编辑器基于 [OpenScreen 2.5.0](https://github.com/getopenscreen/openscreen/tree/v2.5.0)（MIT）。原始许可、第三方声明和构建校验信息位于发行包的 `studio/resources/`。
-- 离线识字使用 RapidOCR 和 PP-OCRv4。详见 [组件来源](assets/ocr/THIRD-PARTY.md) 与 [许可文件](assets/ocr/licenses/)。
+- 离线识字使用 RapidOCR、PP-OCRv4 检测与 PP-OCRv5 识别。详见 [组件来源](assets/ocr/THIRD-PARTY.md) 与 [许可文件](assets/ocr/licenses/)。
 
 ## 支持 GK-Shot
 
@@ -161,7 +164,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 <a href="https://www.star-history.com/#GuoKe416/GK-Shot&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.2.3-20261223">
-    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.2.3-20261223" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.3.0-20261223">
+    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.3.0-20261223" width="100%">
   </picture>
 </a>

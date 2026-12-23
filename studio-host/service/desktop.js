@@ -77,7 +77,7 @@ export const app = Object.assign(new EventEmitter(), {
 	setName(n) {
 		this.name = n;
 	},
-	getVersion: () => "0.2.3",
+	getVersion: () => "0.3.0",
 	getPath: (k) => dirs[k] ?? profile,
 	setPath(k, v) {
 		dirs[k] = v;

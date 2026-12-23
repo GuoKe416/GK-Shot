@@ -118,6 +118,19 @@ pub fn system_scale() -> f32 {
     }
 }
 
+/// Primary monitor work area, excluding the taskbar.
+pub fn primary_work_area() -> RectPx {
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY};
+        let monitor=MonitorFromPoint(POINT {x:0,y:0},MONITOR_DEFAULTTOPRIMARY);
+        let mut info:MONITORINFO=zeroed(); info.cbSize=size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor,&mut info)!=0 {
+            let r=info.rcWork; return RectPx::new(r.left,r.top,r.right-r.left,r.bottom-r.top);
+        }
+    }
+    let info=screen_info(); RectPx::new(info.x,info.y,info.w,info.h)
+}
+
 pub fn screen_info() -> ScreenInfo {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,

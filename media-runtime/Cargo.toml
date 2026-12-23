@@ -1,0 +1,13 @@
+[package]
+name = "gk-media-runtime"
+version = "0.3.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+tar = { version = "0.4", default-features = false }
+lzma-rust2 = { version = "0.16.2", default-features = false, features = ["std", "xz"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }

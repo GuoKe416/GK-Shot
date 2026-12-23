@@ -27,6 +27,16 @@ VIAddVersionKey "LegalCopyright" "GuoKe"
 Section "GK-Shot"
     SetShellVarContext current
     SetOutPath "$INSTDIR"
+    ; Remove the former bundled FFmpeg files when upgrading. Windows otherwise
+    ; loads DLLs next to the native helpers before the new runtime cache in PATH.
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\ffmpeg-shared.exe"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\avcodec-62.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\avformat-62.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\avutil-60.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\swscale-9.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\avdevice-62.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\swresample-6.dll"
+    Delete "$INSTDIR\studio\resources\electron\native\bin\win32-x64\avfilter-11.dll"
     File "${TREE}\GK-Shot.exe"
     File "${TREE}\README.md"
     File "${TREE}\LICENSE"

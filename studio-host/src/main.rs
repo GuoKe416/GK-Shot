@@ -4,6 +4,7 @@ mod desktop;
 mod native;
 mod notes;
 mod keys;
+mod media;
 #[path = "../../src/shell.rs"]
 mod shell;
 use bridge::Bridge;
@@ -166,6 +167,9 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let root = env::current_exe()?.parent().unwrap().to_path_buf();
+    if args.first().is_some_and(|a| a == "--gk-video-setup") {
+        return media::setup_window(&root);
+    }
     let profile = env::var_os("GK_SHOT_STUDIO_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("APPDATA").unwrap()).join(STUDIO));
@@ -191,6 +195,7 @@ fn run() -> Result<()> {
     if args.first().is_some_and(|v| v == "--gk-pause-recording") {
         return Ok(());
     }
+    if !media::prepare(&root, gui)? { return Ok(()); }
     let ev = EventLoopBuilder::<Value>::with_user_event().build();
     let proxy = ev.create_proxy();
     let web_profile = if gui {

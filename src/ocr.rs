@@ -20,6 +20,16 @@ const CONTEXT: u32 = 96;
 const PAD: u32 = 24;
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// The same eleven languages offered by translation, plus general Chinese/English/Japanese recognition.
+pub const LANGUAGES: &[(&str,&str)] = &[
+    ("", "自动（中英日）"), ("zh-Hans","简体中文"), ("zh-Hant","繁體中文"),
+    ("en","English"), ("ja","日本語"), ("ko","한국어"), ("fr","Français"),
+    ("de","Deutsch"), ("es","Español"), ("pt","Português"), ("it","Italiano"), ("ru","Русский"),
+];
+pub fn language_options(lang: crate::config::Lang) -> Vec<(String,&'static str)> {
+    LANGUAGES.iter().map(|&(code,label)| (code.to_string(), if code.is_empty() && lang==crate::config::Lang::En {"Auto (Chinese / English / Japanese)"} else {label})).collect()
+}
+
 #[derive(Debug)]
 pub enum OcrMsg {
     Done(Result<(Document, RgbaImage), String>),
@@ -135,9 +145,8 @@ pub fn recognize_document(img: &RgbaImage, language: &str) -> Result<Document, S
     fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
     let tiles = prepare_tiles(img, &dir.0)?;
     let language = language.trim();
-    let mixed_language = language.is_empty() || language.starts_with("zh-Hans") || language.starts_with("en-");
-    let results = if let Some(engine) = rapid_engine_dir().filter(|_| mixed_language) {
-        recognize_rapid(&tiles, &dir.0, &engine)?
+    let results = if let Some(engine) = rapid_engine_dir() {
+        recognize_rapid(&tiles, &dir.0, &engine, language)?
     } else {
         recognize_windows(&tiles, language, &dir.0)?
     };
@@ -156,16 +165,35 @@ fn rapid_engine_dir() -> Option<PathBuf> {
     None
 }
 
+fn recognition_model(language: &str) -> Result<(&'static str,&'static str),String> {
+    let code=language.trim().to_lowercase();
+    Ok(match code.as_str() {
+        "" | "zh" | "zh-hans" | "zh-cn" | "zh-hans-cn" | "zh-hant" | "zh-tw" | "zh-hk" | "zh-hant-tw" => ("ch_PP-OCRv5_rec_mobile.onnx","ppocrv5_dict.txt"),
+        _ => match code.split('-').next().unwrap_or("") {
+            "en" | "ja" => ("ch_PP-OCRv5_rec_mobile.onnx","ppocrv5_dict.txt"),
+            "ko" => ("korean_PP-OCRv5_rec_mobile.onnx","ppocrv5_korean_dict.txt"),
+            "ru" => ("cyrillic_PP-OCRv5_rec_mobile.onnx","ppocrv5_cyrillic_dict.txt"),
+            "fr" | "de" | "es" | "pt" | "it" => ("latin_PP-OCRv5_rec_mobile.onnx","ppocrv5_latin_dict.txt"),
+            _=>return Err(format!("Unsupported OCR language: {language}")),
+        }
+    })
+}
+
 /// The native engine runs in a child process, isolated from the UI and bounded by a deadline.
-fn recognize_rapid(tiles: &[Tile], dir: &Path, engine: &Path) -> Result<Vec<TileResult>, String> {
+fn recognize_rapid(tiles: &[Tile], dir: &Path, engine: &Path, language: &str) -> Result<Vec<TileResult>, String> {
     struct Worker(std::process::Child);
     impl Drop for Worker {
         fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
     }
+    let (model, keys)=recognition_model(language)?;
+    for file in [model,keys] {
+        if !engine.join("models").join(file).is_file() {return Err(format!("Missing offline OCR model: {file}. Please install the complete GK-Shot package."));}
+    }
     let mut cmd = Command::new(engine.join("RapidOCR-json.exe"));
     cmd.current_dir(engine).args([
-        "--ensureAscii=1", "--det=ch_PP-OCRv4_det_infer.onnx", "--rec=rec_ch_PP-OCRv4_infer.onnx",
-        "--keys=dict_chinese.txt", "--maxSideLen=4096", "--numThread=4",
+        "--ensureAscii=1", "--det=ch_PP-OCRv4_det_infer.onnx", &format!("--rec={model}"),
+        &format!("--keys={keys}"), "--maxSideLen=4096", "--numThread=4",
+
     ]).stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::from(fs::File::create(dir.join("rapid-error.txt")).map_err(|e| e.to_string())?));
     #[cfg(windows)]
@@ -328,8 +356,8 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> Document {
             if let Some(prev) = previous {
                 let gap = word.x - prev.x - prev.w;
                 let cjk = |c: char| matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
-                let latin_words = prev.text.chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
-                    && word.text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+                let latin_words = prev.text.chars().last().is_some_and(|c| c.is_alphanumeric())
+                    && word.text.chars().next().is_some_and(|c| c.is_alphanumeric());
                 let both_cjk = prev.text.chars().last().is_some_and(cjk) && word.text.chars().next().is_some_and(cjk);
                 if gap > prev.h.max(word.h) * 0.9 { line.push_str("  "); }
                 else {
@@ -364,6 +392,44 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_eleven_languages_use_a_bundled_model_and_dictionary() {
+        let engine=rapid_engine_dir().expect("Bundled OCR engine");
+        for &(code,_) in LANGUAGES {
+            let (model,keys)=recognition_model(code).unwrap();
+            assert!(engine.join("models").join(model).is_file(),"{code}: {model}");
+            assert!(engine.join("models").join(keys).is_file(),"{code}: {keys}");
+        }
+        assert_eq!(recognition_model("en-US").unwrap(),recognition_model("en").unwrap());
+        assert_eq!(recognition_model("zh-Hant-TW").unwrap(),recognition_model("zh-Hant").unwrap());
+        assert!(recognition_model("invalid").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn bundled_models_recognize_all_eleven_languages() {
+        let out=Path::new("target/multilingual-validation");fs::create_dir_all(out).unwrap();
+        let cases=[
+            ("zh-Hans","截图识别与翻译功能测试"),("zh-Hant","螢幕截圖與翻譯功能測試"),
+            ("en","Hello world screen capture"),("ja","こんにちは世界の文字認識"),("ko","안녕하세요 화면 캡처 테스트"),
+            ("fr","Bonjour le monde français"),("de","Grüße aus Deutschland"),("es","España traducción de texto"),
+            ("pt","Olá mundo tradução de texto"),("it","Ciao mondo città italiana"),("ru","Привет мир проверка текста"),
+        ];
+        let mut failures=Vec::new();
+        for (code,expected) in cases {
+            let mut img=RgbaImage::from_pixel(980,110,image::Rgba([255,255,255,255]));
+            crate::shape::draw_text(&mut img,expected,crate::util::Pt::new(22.,24.),42.,cpui::Color::hex(0x161D2B));
+            img.save(out.join(format!("{code}.png"))).unwrap();
+            let doc=recognize_document(&img,code).unwrap();
+            println!("{code}: {}",doc.text);
+            fs::write(out.join(format!("{code}.txt")),&doc.text).unwrap();
+            let norm=|s:&str|s.chars().filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+            if norm(&doc.text)!=norm(expected) {failures.push(format!("{code}: {}",doc.text));}
+            assert!(!doc.blocks.is_empty());
+        }
+        assert!(failures.is_empty(),"{}",failures.join("\n"));
+    }
 
     #[test]
     fn tile_padding_resize_and_negative_detector_edges_map_back_to_source() {

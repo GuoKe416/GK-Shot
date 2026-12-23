@@ -1,13 +1,16 @@
-param()
+param([string]$OutputDirectory = '', [string]$FileSuffix = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$tree = Join-Path $projectRoot 'target\windows-x64'
+$sourceTree = Join-Path $projectRoot 'target\windows-x64'
+$tree = Join-Path $projectRoot 'target\package-tree'
+& python "$PSScriptRoot\stage_package.py" $sourceTree $tree
+if ($LASTEXITCODE -ne 0) { throw 'Package staging failed.' }
 $seven = Join-Path $projectRoot 'target\studio-build\host-tools\node_modules\7zip-bin\win\x64\7za.exe'
 $version = ((Get-Content -LiteralPath (Join-Path $projectRoot 'Cargo.toml') | Select-String '^version = "([^"]+)"').Matches.Groups[1].Value)
-$output = Join-Path $projectRoot 'target\release-assets'
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $projectRoot 'target\release-assets' }
 New-Item -ItemType Directory -Path $output -Force | Out-Null
-$archive = Join-Path $output "GK-Shot-$version-windows-x64.7z"
-$setup = Join-Path $output "GK-Shot-$version-windows-x64-Setup.exe"
+$archive = Join-Path $output "GK-Shot-$version-windows-x64$FileSuffix.7z"
+$setup = Join-Path $output "GK-Shot-$version-windows-x64$FileSuffix-Setup.exe"
 $nsis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
 if (-not $nsis) { $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
 if (-not (Test-Path -LiteralPath $nsis)) { throw 'Install NSIS 3 and add makensis.exe to PATH.' }

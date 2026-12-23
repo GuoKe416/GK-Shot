@@ -22,6 +22,11 @@ fn executable() -> Result<PathBuf, String> {
     Err("未找到录屏工作室，请保留 GK-Shot.exe 旁的 studio 文件夹。".into())
 }
 
+pub fn runtime() -> Option<gk_media_runtime::Manager> {
+    static RUNTIME: std::sync::OnceLock<Option<gk_media_runtime::Manager>> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| Some(gk_media_runtime::Manager::new(executable().ok()?.parent()?))).clone()
+}
+
 pub fn launch(edit: bool, lang: Lang) -> Result<(), String> {
     command(if edit { "--gk-edit" } else { "--gk-record" }, None, lang)
 }
@@ -41,6 +46,14 @@ pub fn open_recording(path: &std::path::Path, lang: Lang) -> Result<(), String> 
 fn command(argument: &str, path: Option<&std::path::Path>, lang: Lang) -> Result<(), String> {
     let exe = executable()?;
     let mut child = Command::new(&exe);
+    if !matches!(argument, "--gk-note" | "--gk-pause-recording") {
+        if let Some(runtime) = runtime() {
+            if !runtime.start_on_request(|| gk_media_runtime::confirm_download(lang == Lang::Zh)) {
+                return Ok(());
+            }
+        }
+        child.env("GK_SHOT_VIDEO_DOWNLOAD_APPROVED", "1");
+    }
     child.arg(argument);
     if let Some(path) = path { child.arg(path); }
     child

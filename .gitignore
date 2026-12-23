@@ -6,5 +6,6 @@
 *.pdb
 __pycache__/
 /studio-host/target/
+/media-runtime/target/
 /studio-host/node_modules/
 /assets/official-local.jpg

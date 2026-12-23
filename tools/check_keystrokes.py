@@ -8,9 +8,14 @@ import tempfile
 from PIL import Image, ImageChops
 
 root = Path(__file__).resolve().parents[1]
-studio = root / "target/windows-x64/studio"
+package = Path(os.environ.get("GK_CHECK_PACKAGE", root / "target/windows-x64")).resolve()
+studio = package / "studio"
 exe = studio / "GK-Shot Studio.exe"
 ffmpeg = studio / "resources/electron/native/bin/win32-x64/ffmpeg-shared.exe"
+if not ffmpeg.is_file():
+    runtime = json.loads((root / 'media-runtime/ffmpeg-runtime.json').read_text('utf8'))
+    cache = Path(os.environ.get('GK_SHOT_RUNTIME_DIR', Path(os.environ['LOCALAPPDATA']) / 'GK-Shot/runtimes'))
+    ffmpeg = cache / runtime['id'] / 'ffmpeg-shared.exe'
 work = Path(tempfile.mkdtemp(prefix="keys-qa-", dir=root / "target"))
 env = {**os.environ, "GK_SHOT_STUDIO_DATA_DIR": str(work / "profile"), "GK_SHOT_RECORD_KEYS": "0"}
 video = work / "source.mp4"

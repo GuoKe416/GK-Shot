@@ -42,6 +42,37 @@ enum HistAct {
     ClearAll,
 }
 
+pub(crate) fn media_download_panel(ui: &mut Ui<'_>, lang: Lang, status: &gk_media_runtime::Status) -> bool {
+    use gk_media_runtime::Status;
+    if status.ready() { return false; }
+    let mut retry = false;
+    ui.column().w_fill().px(20).py(9).gap(7).bg_surface().children(|ui| {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.icon(IconName::Download).text_color(Color::hex(theme::ACCENT));
+            let label = match &status {
+                Status::Checking => t(lang,"media.checking").to_owned(),
+                Status::Downloading {received,total} => format!("{}  {:.1}%  ·  {:.1} / {:.1} MiB",t(lang,"media.downloading"),*received as f64 / (*total).max(1) as f64 * 100.,*received as f64/1048576.,*total as f64/1048576.),
+                Status::Verifying => t(lang,"media.verifying").to_owned(),
+                Status::Extracting => t(lang,"media.extracting").to_owned(),
+                Status::Failed(_) => t(lang,"media.failed").to_owned(),
+                Status::Ready(_) => String::new(),
+            };
+            ui.text(&label).text_sm();
+            ui.spacer();
+            if let Status::Failed(error) = &status {
+                if ui.button(t(lang,"media.retry")).small().ghost().icon(IconName::Redo).tooltip(error).clicked() { retry = true; }
+            } else { ui.text(t(lang,"media.background")).muted().text_size(11.); }
+        });
+        if !matches!(status,Status::Failed(_)) {
+            let progress=match status { Status::Downloading{received,total}=>Some(*received as f64/(*total).max(1) as f64),Status::Verifying|Status::Extracting=>Some(1.),_=>None };
+            ui.progress(progress);
+            ui.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    });
+    ui.separator();
+    retry
+}
+
 impl GkShotApp {
     pub fn main_ui(&mut self, ui: &mut Ui<'_>) {
         self.poll_hotkey_capture(ui.input());
@@ -85,6 +116,7 @@ impl GkShotApp {
                     }
                 });
                 ui.separator();
+                self.media_download_ui(ui);
                 ui.row().w_fill().px(20).py(9).bg_surface().children(|ui| {
                     ui.text(t(lang, "app.tagline")).muted().text_size(11.0);
                     ui.spacer();
@@ -120,6 +152,12 @@ impl GkShotApp {
                 }
             }
         }
+    }
+
+    fn media_download_ui(&mut self, ui: &mut Ui<'_>) {
+        let Some(runtime) = &self.media_runtime else { return };
+        if !runtime.busy() && matches!(runtime.status(), gk_media_runtime::Status::Checking) { return; }
+        if media_download_panel(ui, self.lang, &runtime.status()) { runtime.start(); }
     }
 
     fn titlebar(&mut self, ui: &mut Ui<'_>) {
@@ -565,11 +603,7 @@ impl GkShotApp {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text(t(lang, "settings.ocr_lang"));
                         ui.spacer();
-                        changed |= ui
-                            .text_input(&mut self.cfg.ocr_language)
-                            .placeholder(t(lang, "settings.ocr_auto"))
-                            .w(200.0)
-                            .changed();
+                        changed |= ui.select(&mut self.cfg.ocr_language,&crate::ocr::language_options(lang)).w(215.).changed();
                     });
                 });
 

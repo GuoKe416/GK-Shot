@@ -8,3 +8,4 @@
 *.ico binary
 *.onnx binary
 *.exe binary
+assets/ocr/models/ppocrv5*dict.txt text eol=lf

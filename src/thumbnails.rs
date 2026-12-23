@@ -67,6 +67,8 @@ fn fit(image: &RgbaImage) -> RgbaImage {
     tile
 }
 fn ffmpeg() -> Option<PathBuf> {
+    let cached = gk_media_runtime::cached_directory().join("ffmpeg-shared.exe");
+    if cached.is_file() { return Some(cached); }
     let suffix = "studio/resources/electron/native/bin/win32-x64/ffmpeg-shared.exe";
     let base = std::env::current_exe().ok()?;
     let packaged = base.parent()?.join(suffix);

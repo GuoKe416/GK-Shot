@@ -14,6 +14,11 @@ studio = package / 'studio'
 exe = studio / 'GK-Shot Studio.exe'
 media = studio / 'resources/electron/native/bin/win32-x64'
 manifest = json.loads((studio / 'resources/GK-STUDIO-BUILD.json').read_text('utf8'))
+runtime_cache = Path(os.environ.get('GK_SHOT_RUNTIME_DIR', Path(os.environ['LOCALAPPDATA']) / 'GK-Shot/runtimes'))
+downloaded_media = runtime_cache / manifest.get('videoRuntime', '')
+ffmpeg = media / 'ffmpeg-shared.exe'
+if not ffmpeg.is_file():
+    ffmpeg = downloaded_media / 'ffmpeg-shared.exe'
 
 
 def sha(path):
@@ -25,6 +30,11 @@ def verify():
     assert sha(studio / 'runtime/node.exe') == manifest['nodeSHA256']
     for filename, expected in manifest['nativeSHA256'].items():
         assert sha(media / filename) == expected, filename
+    if manifest.get('downloadedNativeSHA256'):
+        subprocess.run([package / 'GK-Shot.exe', '--prepare-video-components'], check=True, timeout=300)
+        for filename, expected in manifest['downloadedNativeSHA256'].items():
+            assert not (media / filename).exists(), filename
+            assert sha(downloaded_media / filename) == expected, filename
     for file in ['GK-Shot.exe', 'ocr/RapidOCR-json.exe', 'studio/service/init.js',
                  'studio/service/service.mjs', 'studio/dist/index.html', 'studio/runtime/LICENSE.txt']:
         assert (package / file).is_file(), file
@@ -36,7 +46,7 @@ def verify():
         env = {**os.environ, 'GK_SHOT_STUDIO_DATA_DIR':profile, 'GK_SHOT_LOCALE':'zh-CN'}
         result = subprocess.run([exe, 'help'], cwd=studio, env=env, capture_output=True, timeout=30, check=True)
         assert b'export' in result.stdout + result.stderr
-    print('PASS: Rust host, bundled services, all native media libraries and CLI.')
+    print('PASS: Rust host, services, bundled/downloaded native media libraries and CLI.')
 
 
 def record():
@@ -73,7 +83,7 @@ def record():
     invoke('export',project,'--out',qa/'test.gif','--format','gif','--gif-size','small','--gif-fps','15')
     for dest in [qa/'test.mp4',qa/'test.gif']:
         assert dest.stat().st_size > 1024
-        subprocess.run([media/'ffmpeg-shared.exe','-v','error','-xerror','-i',dest,'-f','null','-'],check=True,timeout=60)
+        subprocess.run([ffmpeg,'-v','error','-xerror','-i',dest,'-f','null','-'],check=True,timeout=60)
     print('PASS: window recording, cursor, history, zoomed MP4 / GIF decoding:',qa)
 
 

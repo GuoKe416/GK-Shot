@@ -177,7 +177,14 @@ function drive(shouldRecord, autoTranscribe, traceIpc) {
 			};
 			const projects = await call("document.listProjects");
 			const projectId = projects[0].id;
-			const doc = (await call("document.get", { projectId })).document;
+			// A painted preview can precede the asynchronous recording timeline seed.
+			// Wait for the saved document too; do not stop the app halfway through import.
+			let doc;
+			for (let i = 0; i < 80; i++) {
+				doc = (await call("document.get", { projectId })).document;
+				if (doc.assets.length && doc.timeline.clips.length) break;
+				await sleep(125);
+			}
             assertDocument(doc);
             // Rename through the actual UI, so the store and background transcription
             // share the same document instead of racing an out-of-band disk write.

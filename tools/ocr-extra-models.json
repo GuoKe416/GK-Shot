@@ -1,0 +1,62 @@
+[
+  {
+    "file": "ch_PP-OCRv5_rec_mobile.onnx",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx",
+    "sha256": "7d5a05a77cc32d7409d7a1fec71d6501d2a154a02298a0d2a860aa1b703a7cc2",
+    "bytes": 16631306,
+    "source_sha256": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
+    "onnx_ir": 8
+  },
+  {
+    "file": "cyrillic_PP-OCRv5_rec_mobile.onnx",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/cyrillic_PP-OCRv5_rec_mobile.onnx",
+    "sha256": "18e08a1f866fa7b94ae803c46aa8c890c49badcb3f04b479e0a2d14ccaa26eb1",
+    "bytes": 8074092,
+    "source_sha256": "90f761b4bfcce0c8c561c0cb5c887b0971d3ec01c32164bdf7374a35b0982711",
+    "onnx_ir": 8
+  },
+  {
+    "file": "korean_PP-OCRv5_rec_mobile.onnx",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx",
+    "sha256": "27a26a54f0d753907693836b7bbc2b30cb6928a2016085d48cd8a8c599a0537f",
+    "bytes": 13488748,
+    "source_sha256": "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
+    "onnx_ir": 8
+  },
+  {
+    "file": "latin_PP-OCRv5_rec_mobile.onnx",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx",
+    "sha256": "22071e4e6a5fe102ba0893abe9a9ec987b30c0ff66bb27e5974d3e079a742e8d",
+    "bytes": 7904513,
+    "source_sha256": "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
+    "onnx_ir": 8
+  },
+  {
+    "file": "ppocrv5_dict.txt",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile/ppocrv5_dict.txt",
+    "sha256": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b",
+    "bytes": 74012,
+    "source_sha256": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b"
+  },
+  {
+    "file": "ppocrv5_cyrillic_dict.txt",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/paddle/PP-OCRv5/rec/cyrillic_PP-OCRv5_rec_mobile/ppocrv5_cyrillic_dict.txt",
+    "sha256": "db40aa52ceb112055be80c694afdf655d5d2c4f7873704524cc16a447ca913ba",
+    "bytes": 2781,
+    "source_sha256": "db40aa52ceb112055be80c694afdf655d5d2c4f7873704524cc16a447ca913ba"
+  },
+  {
+    "file": "ppocrv5_korean_dict.txt",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/paddle/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile/ppocrv5_korean_dict.txt",
+    "sha256": "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7",
+    "bytes": 47451,
+    "source_sha256": "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7"
+  },
+  {
+    "file": "ppocrv5_latin_dict.txt",
+    "url": "https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/paddle/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile/ppocrv5_latin_dict.txt",
+    "sha256": "3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff",
+    "bytes": 1634,
+    "source_sha256": "3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff"
+  }
+]

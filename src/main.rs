@@ -50,6 +50,14 @@ fn main() -> Result<(), cpui::Error> {
         run_selftest();
         return Ok(());
     }
+    if args.iter().any(|a| a == "--prepare-video-components") {
+        if let Some(runtime) = studio::runtime() {
+            runtime.start();
+            while runtime.busy() { std::thread::sleep(std::time::Duration::from_millis(200)); }
+            if !runtime.status().ready() { std::process::exit(1); }
+        } else { std::process::exit(1); }
+        return Ok(());
+    }
 
     let instance = match SingleInstance::acquire(APP_ID) {
         Ok(Acquired::Held(instance)) => instance,

@@ -9,7 +9,7 @@ use image::RgbaImage;
 
 use crate::capture;
 use crate::config::Lang;
-use crate::editor::{Editor, EditorCmd, KeyAction};
+use crate::editor::{Editor, EditorCmd, KeyAction, Tool};
 use crate::i18n::t;
 use crate::input::UiInput;
 use crate::theme::{self, ACCENT};
@@ -80,9 +80,11 @@ pub struct CaptureOverlay {
     last_pointer_phys: Option<Pt>,
     pub pointer_over_controls: bool,
     copy_click: Option<CopyClick>,
+    selection_drag: Option<SelectionDrag>,
 }
 
 struct CopyClick { at: Instant, point: Pt, released: bool, before: crate::editor::CopyCheckpoint }
+struct SelectionDrag { start: Pt, rect: RectPx, handle: (i8,i8), before: crate::editor::ReframeCheckpoint }
 
 impl CaptureOverlay {
     pub fn new(mode: OverlayMode, image: RgbaImage, origin: (i32, i32), screen_w: u32, screen_h: u32, scale: f32) -> Self {
@@ -107,6 +109,7 @@ impl CaptureOverlay {
             last_pointer_phys: None,
             pointer_over_controls: false,
             copy_click: None,
+            selection_drag: None,
         }
     }
 
@@ -149,6 +152,7 @@ impl CaptureOverlay {
         }
         let base = image::imageops::crop_imm(&*self.image, sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32).to_image();
         self.editor = Some(Editor::new(base));
+        self.editor.as_mut().unwrap().allow_longshot = true;
         self.selection = Some(sel);
         self.phase = Phase::Edit;
         self.hover_rect = None;
@@ -161,12 +165,82 @@ impl CaptureOverlay {
         let (sw, sh) = (self.screen_w as f32 / s, self.screen_h as f32 / s);
         let (sx, sy, ew, eh) = (sel.x as f32 / s, sel.y as f32 / s, sel.w as f32 / s, sel.h as f32 / s);
         let _ = (ew, eh);
-        let tb_w = 665.0_f32;
-        let tb_h = 178.0_f32;
+        let tb_w = self.toolbar_width();
+        let tb_h = self.editor.as_ref().map_or(40.,|ed| ed.toolbar_height(tb_w));
         let below = sy + eh + 10.0;
         let y = if below + tb_h <= sh { below } else { (sy - tb_h - 10.0).max(8.0) };
         let x = sx.clamp(8.0, (sw - tb_w - 8.0).max(8.0));
         (x, y)
+    }
+
+    pub fn place_toolbar(&mut self) { self.toolbar_at=self.initial_toolbar_pos(); }
+
+    pub fn toolbar_width(&self) -> f32 { 650_f32.min(self.screen_w as f32/self.scale-16.).max(200.) }
+
+    pub fn toolbar_rect(&self) -> Rect {
+        Rect::new(self.toolbar_at.0,self.toolbar_at.1,self.toolbar_width(),
+            self.editor.as_ref().map_or(40.,|ed| ed.toolbar_height(self.toolbar_width())))
+    }
+
+    pub fn editor_rect(&self) -> Rect {
+        let Some(sel)=self.selection else {return Rect::default()};
+        let r=logical(sel,self.scale);
+        let Some(ed)=self.editor.as_ref() else {return r};
+        let k=(r.w/ed.width() as f32).min(r.h/ed.height() as f32);
+        Rect::new(r.x+(r.w-ed.width() as f32*k)/2.,r.y+(r.h-ed.height() as f32*k)/2.,ed.width() as f32*k,ed.height() as f32*k)
+    }
+
+    pub fn rotate_clockwise(&mut self) {
+        let Some(ed)=self.editor.as_mut() else {return};
+        ed.rotate_clockwise();
+        let Some(sel)=self.selection else {return};
+        let scale=(self.screen_w as f32/ed.width() as f32).min(self.screen_h as f32/ed.height() as f32).min(1.);
+        let (w,h)=((ed.width() as f32*scale).round() as i32,(ed.height() as f32*scale).round() as i32);
+        self.selection=Some(RectPx::new((sel.x+(sel.w-w)/2).clamp(0,self.screen_w as i32-w),
+            (sel.y+(sel.h-h)/2).clamp(0,self.screen_h as i32-h),w,h));
+        self.toolbar_at=self.initial_toolbar_pos();
+        self.toolbar_bounds=None;
+        self.copy_click=None;
+    }
+
+    fn selection_handle(&self,p:Pt) -> Option<(i8,i8)> {
+        let r=self.selection?;
+        let tolerance=6.*self.scale;
+        if p.x<r.x as f32-tolerance || p.x>r.right() as f32+tolerance || p.y<r.y as f32-tolerance || p.y>r.bottom() as f32+tolerance {return None;}
+        let hx=if (p.x-r.x as f32).abs()<=tolerance {-1} else if (p.x-r.right() as f32).abs()<=tolerance {1} else {0};
+        let hy=if (p.y-r.y as f32).abs()<=tolerance {-1} else if (p.y-r.bottom() as f32).abs()<=tolerance {1} else {0};
+        if hx!=0 || hy!=0 || self.editor.as_ref().is_some_and(|ed| ed.tool==Tool::Select) {Some((hx,hy))} else {None}
+    }
+
+    pub fn is_adjusting_selection(&self) -> bool {self.selection_drag.is_some()}
+
+    pub fn selection_cursor(&self) -> Option<cpui::CursorIcon> {
+        if self.pointer_over_controls || self.editor.as_ref().is_some_and(|ed| ed.is_editing_text() || ed.scanning.is_some()) {return None;}
+        let handle=self.selection_drag.as_ref().map(|d| d.handle).or_else(||self.last_pointer_phys.and_then(|p|self.selection_handle(p)))?;
+        use cpui::CursorIcon::*;
+        Some(match handle { (0,0)=>Move,(0,_)=>ResizeVertical,(_,0)=>ResizeHorizontal,(-1,-1)|(1,1)=>ResizeNwse,_=>ResizeNesw })
+    }
+
+    fn drag_selection(&mut self,input:&UiInput,pointer:Option<Pt>) -> bool {
+        if input.pressed {
+            if let Some((p,handle))=pointer.and_then(|p|self.selection_handle(p).map(|h|(p,h))) {
+                self.selection_drag=Some(SelectionDrag {start:p,rect:self.selection.unwrap(),handle,before:self.editor.as_ref().unwrap().reframe_checkpoint()});
+            }
+        }
+        let Some(drag)=self.selection_drag.as_ref() else {return false};
+        if let Some(p)=pointer {
+            let next=adjust_selection(drag.rect,drag.handle,p-drag.start,(self.screen_w as i32,self.screen_h as i32));
+            if self.selection!=Some(next) && (input.down || input.released) {
+                let background=image::imageops::crop_imm(&*self.image,next.x as u32,next.y as u32,next.w as u32,next.h as u32).to_image();
+                self.editor.as_mut().unwrap().reframe(&drag.before,background,(drag.rect.x-next.x) as f32,(drag.rect.y-next.y) as f32,(drag.rect.w as u32,drag.rect.h as u32));
+                self.selection=Some(next);
+                self.toolbar_at=self.initial_toolbar_pos();
+                self.toolbar_bounds=None;
+                self.copy_click=None;
+            }
+        }
+        if input.released || (!input.down && !input.pressed) {self.selection_drag=None;}
+        true
     }
 
     fn finish_selection(&mut self, sel: RectPx) -> Option<OverlayOutcome> {
@@ -304,30 +378,31 @@ impl CaptureOverlay {
         if self.copy_click.as_ref().is_some_and(|c| now.duration_since(c.at) > timeout || pointer.is_some_and(|p| !near(c.point,p))) {
             self.copy_click = None;
         }
+        if self.editor.as_ref().and_then(|ed|ed.text_edit.as_ref()).is_some_and(|te|!te.text.is_empty()) {self.copy_click=None;}
         if input.pressed && self.copy_click.as_ref().is_some_and(|c| c.released) {
             if let (Some(click), Some(ed)) = (self.copy_click.take(), self.editor.as_mut()) {
                 ed.restore_for_copy(click.before);
                 return Some(OverlayOutcome::Editor(EditorCmd::Copy));
             }
         }
-        let Some(sel) = self.selection else {
-            return Some(OverlayOutcome::Cancel);
-        };
-        let Some(ed) = self.editor.as_mut() else {
-            return Some(OverlayOutcome::Cancel);
-        };
+        if self.editor.as_ref().is_some_and(|ed|ed.is_editing_text()) {
+            if input.released {if let Some(click)=self.copy_click.as_mut() {click.released=true;}}
+            return None;
+        }
+        if self.selection.is_none() || self.editor.is_none() { return Some(OverlayOutcome::Cancel); }
         if input.pressed {
-            if let Some(point) = pointer {
-                self.copy_click = Some(CopyClick { at: now, point, released: false, before: ed.copy_checkpoint() });
+            if let Some(point)=pointer {
+                self.copy_click=Some(CopyClick {at:now,point,released:false,before:self.editor.as_ref().unwrap().copy_checkpoint()});
             }
         }
         if input.released {
-            if let Some(click) = self.copy_click.as_mut() { click.released = true; }
+            if let Some(click)=self.copy_click.as_mut() {click.released=true;}
         }
-        if ed.is_editing_text() {
-            return None;
-        }
-        let px = pointer.map(|p| Pt::new(p.x - sel.x as f32, p.y - sel.y as f32));
+        if self.drag_selection(input,pointer) {return None;}
+        let view=self.editor_rect();
+        let ed=self.editor.as_mut().unwrap();
+        let k=view.w/ed.width() as f32;
+        let px=pointer.map(|p|Pt::new((p.x/self.scale-view.x)/k,(p.y/self.scale-view.y)/k));
         ed.handle_input(input, px);
         match ed.handle_keys(input) {
             KeyAction::Copy => return Some(OverlayOutcome::Editor(EditorCmd::Copy)),
@@ -476,13 +551,22 @@ impl CaptureOverlay {
         let Some(sel) = self.selection else { return };
         let r = logical(sel, scale);
         paint_dim(frame, bounds, Some(r), Color::hex(0x000000).alpha(0.42));
-        let k = 1.0 / scale;
+        let view=self.editor_rect();
         frame.within(r, |f| {
-            if let Some(ed) = self.editor.as_mut() {
-                ed.paint(f, (r.x, r.y), k, r);
+            if let Some(ed)=self.editor.as_mut() {
+                ed.paint(f,(view.x,view.y),view.w/ed.width() as f32,r);
             }
         });
-        stroke_rect_frame(frame, r, 1.5, Color::hex(ACCENT), bounds);
+        stroke_rect_frame(frame,r,1.5,Color::hex(ACCENT),bounds);
+        for x in [r.x,r.x+r.w/2.,r.x+r.w] {
+            for y in [r.y,r.y+r.h/2.,r.y+r.h] {
+                if x==r.x+r.w/2. && y==r.y+r.h/2. {continue;}
+                frame.rect(Rect::new(x-3.,y-3.,6.,6.),Color::hex(ACCENT));
+                frame.rect(Rect::new(x-1.5,y-1.5,3.,3.),Color::hex(0xFFFFFF));
+            }
+        }
+        draw_badge(frame,(r.x,(r.y-30.).max(bounds.y+4.)),&format!("{} × {}",sel.w,sel.h),
+            Color::hex(0x111827).alpha(0.8),Color::hex(0xFFFFFF),bounds);
     }
 
     fn paint_color_picker(&mut self, frame: &mut Frame<'_>, bounds: Rect, scale: f32) {
@@ -622,6 +706,19 @@ impl CaptureOverlay {
     }
 }
 
+fn adjust_selection(rect:RectPx,handle:(i8,i8),delta:Pt,bounds:(i32,i32))->RectPx {
+    let (dx,dy)=(delta.x.round() as i32,delta.y.round() as i32);
+    if handle==(0,0) {
+        return RectPx::new((rect.x+dx).clamp(0,bounds.0-rect.w),(rect.y+dy).clamp(0,bounds.1-rect.h),rect.w,rect.h);
+    }
+    let min_w=8.min(rect.w); let min_h=8.min(rect.h);
+    let left=if handle.0<0 {(rect.x+dx).clamp(0,rect.right()-min_w)} else {rect.x};
+    let right=if handle.0>0 {(rect.right()+dx).clamp(rect.x+min_w,bounds.0)} else {rect.right()};
+    let top=if handle.1<0 {(rect.y+dy).clamp(0,rect.bottom()-min_h)} else {rect.y};
+    let bottom=if handle.1>0 {(rect.bottom()+dy).clamp(rect.y+min_h,bounds.1)} else {rect.bottom()};
+    RectPx::new(left,top,right-left,bottom-top)
+}
+
 // ---------------------------------------------------------------------------
 // Frame helpers
 // ---------------------------------------------------------------------------
@@ -709,6 +806,56 @@ pub fn overlay_stack(ui: &mut Ui<'_>, w: f32, h: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_region_moves_and_resizes_without_drawing() {
+        for scale in [1.,1.25,1.5,2.] {
+            let image=RgbaImage::from_fn(800,600,|x,y|image::Rgba([x as u8,y as u8,(x+y) as u8,255]));
+            let mut ov=CaptureOverlay::new(OverlayMode::Screenshot,image.clone(),(-800,0),800,600,scale);
+            ov.enter_edit(RectPx::new(100,80,400,300));
+            assert_eq!(ov.editor.as_ref().unwrap().tool,Tool::Select);
+            let event=|x:f32,y:f32,pressed,down,released|UiInput {pointer:Some((x/scale,y/scale)),pressed,down,released,..Default::default()};
+            ov.handle_input(&event(200.,180.,true,true,false));
+            ov.handle_input(&event(240.,210.,false,true,false));
+            ov.handle_input(&event(240.,210.,false,false,true));
+            assert_eq!(ov.selection(),Some(RectPx::new(140,110,400,300)));
+            assert!(ov.editor.as_ref().unwrap().shapes.is_empty());
+            assert_eq!(ov.editor.as_ref().unwrap().bake(),image::imageops::crop_imm(&image,140,110,400,300).to_image());
+            ov.handle_input(&event(540.,410.,true,true,false));
+            ov.handle_input(&event(580.,450.,false,false,true));
+            assert_eq!(ov.selection(),Some(RectPx::new(140,110,440,340)));
+            assert_eq!(ov.editor.as_ref().unwrap().bake().dimensions(),(440,340));
+        }
+    }
+
+    #[test]
+    fn all_resize_handles_keep_opposite_edges_and_clamp_to_screen() {
+        let r=RectPx::new(100,80,400,300);
+        for hx in -1..=1 {for hy in -1..=1 {
+            if hx==0 && hy==0 {continue;}
+            let next=adjust_selection(r,(hx,hy),Pt::new(20.,30.),(800,600));
+            assert_eq!(next.x,if hx<0 {120} else {100});
+            assert_eq!(next.right(),if hx>0 {520} else {500});
+            assert_eq!(next.y,if hy<0 {110} else {80});
+            assert_eq!(next.bottom(),if hy>0 {410} else {380});
+        }}
+        assert_eq!(adjust_selection(r,(0,0),Pt::new(-1000.,1000.),(800,600)),RectPx::new(0,300,400,300));
+        assert_eq!(adjust_selection(r,(-1,-1),Pt::new(1000.,1000.),(800,600)),RectPx::new(492,372,8,8));
+    }
+
+    #[test]
+    fn resize_can_shrink_then_expand_without_losing_annotations_or_pixels() {
+        let mut ov=CaptureOverlay::new(OverlayMode::Screenshot,RgbaImage::from_pixel(800,600,image::Rgba([80,90,100,255])),(0,0),800,600,1.);
+        ov.enter_edit(RectPx::new(100,80,400,300));
+        ov.editor.as_mut().unwrap().shapes.push(crate::shape::Shape::new(crate::shape::ShapeKind::Number {center:Pt::new(350.,220.),n:1,radius:15.},Color::hex(0xff0000),3.));
+        let before=ov.editor.as_ref().unwrap().bake();
+        let e=|p,pressed,down,released|UiInput {pointer:Some(p),pressed,down,released,..Default::default()};
+        ov.handle_input(&e((500.,380.),true,true,false));
+        ov.handle_input(&e((300.,200.),false,true,false));
+        ov.handle_input(&e((500.,380.),false,false,true));
+        assert_eq!(ov.selection(),Some(RectPx::new(100,80,400,300)));
+        assert_eq!(ov.editor.as_ref().unwrap().bake(),before);
+    }
 
     #[test]
     fn actual_window_scale_maps_selection_one_to_one_with_physical_pixels() {

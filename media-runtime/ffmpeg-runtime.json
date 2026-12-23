@@ -1,0 +1,60 @@
+{
+  "id": "ffmpeg-8.1.2-karin-20260723-win64",
+  "url": "https://registry.npmmirror.com/-/binary/ffmpeg-builds/v8.1.2/ffmpeg-8.1.2-win32-x64-lgpl-shared.tar.xz",
+  "fallback_urls": [
+    "https://github.com/KarinJS/FFmpeg-Builds/releases/download/v8.1.2/ffmpeg-8.1.2-win32-x64-lgpl-shared.tar.xz"
+  ],
+  "archive_format": "tar.xz",
+  "archive_bytes": 51785228,
+  "archive_sha256": "9c6f21296ee7b49173edfac0bd686f5a10ea8da9ec6423d58705affcfe7688e8",
+  "files": [
+    {
+      "name": "ffmpeg-shared.exe",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/ffmpeg.exe",
+      "bytes": 541696,
+      "sha256": "e68965271b0a9c7732c0a084f476040ccae5f12ddc2f41ad5f354343646dd897"
+    },
+    {
+      "name": "avcodec-62.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/avcodec-62.dll",
+      "bytes": 70874624,
+      "sha256": "ba5096f7d2398a94309638a0ff48ec5b69cda5bf4faa14e099dec5bb4802aaa8"
+    },
+    {
+      "name": "avformat-62.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/avformat-62.dll",
+      "bytes": 22070784,
+      "sha256": "50bcd791f594f73bd88a03ca3a4e8f556588a72248acf20def144c79105989df"
+    },
+    {
+      "name": "avutil-60.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/avutil-60.dll",
+      "bytes": 2937856,
+      "sha256": "f896f31ed303b03ab190668923366652fbd53eb17827d8b7f3b0b337948c0711"
+    },
+    {
+      "name": "swscale-9.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/swscale-9.dll",
+      "bytes": 12567040,
+      "sha256": "02fec254f03f704909775df9bc369681cf1406154247aa04ce51fd5b46373f24"
+    },
+    {
+      "name": "avdevice-62.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/avdevice-62.dll",
+      "bytes": 3699712,
+      "sha256": "74a5d8d5ea869e199471febe5d4a49c61deb338e0924bb09bbe86d20b4c29b7a"
+    },
+    {
+      "name": "swresample-6.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/swresample-6.dll",
+      "bytes": 723968,
+      "sha256": "c320462af2d79e5282a7ab3258c13192a11834eec6d94e8e7b8716fae9919254"
+    },
+    {
+      "name": "avfilter-11.dll",
+      "entry": "ffmpeg-8.1.2-win32-x64-lgpl-shared/bin/avfilter-11.dll",
+      "bytes": 29777408,
+      "sha256": "fc5968229c6dfb1286d98e6717cc4fb858e05d7bfa32752423ed1bb3c0125392"
+    }
+  ]
+}

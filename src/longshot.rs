@@ -22,6 +22,35 @@ pub enum StitchResult {
     Limit,
 }
 
+/// Compares settled viewports, tolerating a small blinking caret or animated icon.
+/// Only automatic wheel attempts call `observe`; manual pauses never finish a capture.
+pub struct EndDetector {
+    previous: Vec<[u8;3]>,
+    unchanged: u8,
+}
+impl EndDetector {
+    pub fn new(frame: &RgbaImage) -> Self { Self {previous: Self::sample(frame), unchanged: 0} }
+    pub fn reset(&mut self) { self.unchanged=0; }
+    fn sample(frame: &RgbaImage) -> Vec<[u8;3]> {
+        let mut samples=Vec::with_capacity(64*48);
+        if frame.width()==0 || frame.height()==0 {return samples;}
+        for y in 0..48 {for x in 0..64 {
+            let p=frame.get_pixel(((x*2+1)*frame.width()/128).min(frame.width()-1),((y*2+1)*frame.height()/96).min(frame.height()-1));
+            samples.push([p[0],p[1],p[2]]);
+        }}
+        samples
+    }
+    pub fn observe(&mut self, frame: &RgbaImage) -> bool {
+        let next=Self::sample(frame);
+        let changed=self.previous.iter().zip(&next).filter(|(a,b)| a.iter().zip(b.iter()).any(|(a,b)|a.abs_diff(*b)>12)).count();
+        let stable=next.len()==self.previous.len() && !next.is_empty() && changed*100<=next.len();
+        self.unchanged=if stable {self.unchanged.saturating_add(1)} else {0};
+        self.previous=next;
+        stable
+    }
+    pub fn reached_end(&self) -> bool {self.unchanged>=3}
+}
+
 pub struct Stitcher {
     pub direction: Direction,
     pub acc: RgbaImage,
@@ -216,6 +245,31 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn three_settled_scroll_attempts_finish_at_bottom_despite_tiny_animation() {
+        let page=tall_image(128,300);
+        let mut detector=EndDetector::new(&page);
+        for i in 0..3 {
+            let mut frame=page.clone();
+            for y in 12..18 {for x in 10..16 {frame.put_pixel(x,y,Rgba([i*60,0,255,255]));}}
+            assert!(detector.observe(&frame));
+            assert_eq!(detector.reached_end(),i==2);
+        }
+    }
+    #[test]
+    fn new_content_and_restart_reset_end_detection() {
+        let page=tall_image(128,500);
+        let first=image::imageops::crop_imm(&page,0,0,128,150).to_image();
+        let next=image::imageops::crop_imm(&page,0,40,128,150).to_image();
+        let mut detector=EndDetector::new(&first);
+        detector.observe(&first);detector.observe(&first);
+        assert!(!detector.reached_end());
+        assert!(!detector.observe(&next));assert!(!detector.reached_end());
+        detector.observe(&next);detector.observe(&next);detector.observe(&next);
+        assert!(detector.reached_end());
+        detector.reset();assert!(!detector.reached_end());
     }
 
     #[test]

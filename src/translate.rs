@@ -469,6 +469,14 @@ mod tests {
         let mut cfg = Settings::default();
         let out = cfg.translate(&["Hello world", "Capture an image"]).unwrap();
         assert!(out[0].contains("世界"));
+        let samples=["截图识别测试","螢幕截圖測試","Hello world","こんにちは世界","안녕하세요 세계",
+            "Bonjour le monde","Guten Tag Welt","Hola mundo","Olá mundo","Ciao mondo","Привет мир"];
+        let results=cfg.translate(&samples).unwrap();
+        assert_eq!(results.len(),samples.len());
+        for (source,result) in samples.iter().zip(results) {
+            println!("{source} => {result}");
+            assert!(result.chars().any(|c|matches!(c,'\u{3400}'..='\u{9fff}')),"{source}: {result}");
+        }
         cfg.target = English;
         let img = image::open("tools/fixtures/ocr/mixed-dark.png")
             .unwrap()

@@ -1,9 +1,10 @@
 [package]
 name = "gk-studio"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
+gk-media-runtime = { path = "../media-runtime" }
 tao = "0.38.0"
 wry = { version = "0.58.2", default-features = false }
 webview2-com = "0.39.1"
