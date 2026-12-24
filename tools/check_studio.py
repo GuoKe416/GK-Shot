@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,10 @@ def verify():
     for filename in ['electron.exe', 'app.asar', 'chrome.dll', 'chrome_100_percent.pak', 'resources.pak']:
         assert not list(studio.rglob(filename)), filename
     result = subprocess.run([package / 'GK-Shot.exe', '--version'], capture_output=True, timeout=15, check=True)
-    assert result.stdout.startswith(b'GK-Shot ')
+    version = re.search(r'^version = "([^"]+)"$', (root / 'Cargo.toml').read_text('utf8'), re.M)[1]
+    assert result.stdout.strip() == f'GK-Shot {version}'.encode(), 'Main application version mismatch'
+    service_version = re.search(rb'getVersion:\(\)=>"([^"]+)"', (studio / 'service/service.mjs').read_bytes())
+    assert service_version and service_version[1].decode() == version, 'Studio service version mismatch'
     with tempfile.TemporaryDirectory(prefix='gk-studio-') as profile:
         env = {**os.environ, 'GK_SHOT_STUDIO_DATA_DIR':profile, 'GK_SHOT_LOCALE':'zh-CN'}
         result = subprocess.run([exe, 'help'], cwd=studio, env=env, capture_output=True, timeout=30, check=True)

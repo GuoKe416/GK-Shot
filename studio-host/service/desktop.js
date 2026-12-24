@@ -77,7 +77,7 @@ export const app = Object.assign(new EventEmitter(), {
 	setName(n) {
 		this.name = n;
 	},
-	getVersion: () => "0.3.0",
+	getVersion: () => __GK_SHOT_VERSION__,
 	getPath: (k) => dirs[k] ?? profile,
 	setPath(k, v) {
 		dirs[k] = v;

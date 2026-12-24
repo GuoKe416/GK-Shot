@@ -7,6 +7,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
 	here = path.join(root, "studio-host/service");
 const require = createRequire(path.join(source, "package.json"));
 const esbuild = require("esbuild");
+const version = fs.readFileSync(path.join(root, "Cargo.toml"), "utf8")
+	.match(/^version = "([^"]+)"$/m)?.[1];
+if (!version) throw Error("Missing GK-Shot package version");
 const dest = path.resolve(process.argv[2]);
 const out = path.join(dest, "service");
 fs.mkdirSync(out, { recursive: true });
@@ -120,6 +123,7 @@ await esbuild.build({
 	platform: "node",
 	target: "node22",
 	minify: true,
+	define: { __GK_SHOT_VERSION__: JSON.stringify(version) },
 	legalComments: "eof",
 	outfile: path.join(out, "service.mjs"),
 	nodePaths: [path.join(root, "target/studio-build/host-tools/node_modules")],
