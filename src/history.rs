@@ -110,6 +110,12 @@ impl History {
         }
     }
 
+    pub fn remove_paths(&mut self,paths:&std::collections::HashSet<String>) {
+        self.removed_recordings.extend(self.items.iter().filter(|i|i.recording && paths.contains(&i.path)).map(|i|path_key(&i.path)));
+        self.items.retain(|i|!paths.contains(&i.path));
+        self.save();
+    }
+
     pub fn clear(&mut self) {
         self.removed_recordings.extend(self.items.iter().filter(|i| i.recording).map(|i| path_key(&i.path)));
         self.items.clear();

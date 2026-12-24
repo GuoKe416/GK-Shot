@@ -169,6 +169,8 @@ pub struct AppConfig {
     pub record_max_seconds: u32,
     pub gif_max_width: u32,
     pub longshot_interval_ms: u64,
+    /// Grace period for lazy-loaded pages before automatic capture finishes.
+    pub longshot_wait_seconds: u64,
     pub autoscroll_step: i32,
     pub pin_opacity: f32,
     pub pin_always_on_top: bool,
@@ -187,7 +189,7 @@ impl Default for AppConfig {
             lang: Lang::Zh,
             save_dir: String::new(),
             auto_copy: true,
-            auto_save: true,
+            auto_save: false,
             close_to_tray: true,
             start_in_tray: false,
             auto_start: false,
@@ -196,6 +198,7 @@ impl Default for AppConfig {
             record_max_seconds: 30,
             gif_max_width: 960,
             longshot_interval_ms: 260,
+            longshot_wait_seconds: 10,
             autoscroll_step: 360,
             pin_opacity: 1.0,
             pin_always_on_top: true,
@@ -254,6 +257,7 @@ impl AppConfig {
         self.record_max_seconds = self.record_max_seconds.clamp(3, 120);
         self.gif_max_width = self.gif_max_width.clamp(320, 2560);
         self.longshot_interval_ms = self.longshot_interval_ms.clamp(80, 2000);
+        self.longshot_wait_seconds = self.longshot_wait_seconds.clamp(3, 30);
         self.autoscroll_step = self.autoscroll_step.clamp(40, 2000);
         self.pin_opacity = self.pin_opacity.clamp(0.2, 1.0);
         self.jpeg_quality = self.jpeg_quality.clamp(20, 100);
@@ -271,6 +275,22 @@ impl AppConfig {
 // ---------------------------------------------------------------------------
 // Auto start (HKCU Run key)
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn screenshot_files_are_opt_in_and_existing_choices_are_preserved() {
+        let empty:AppConfig=serde_json::from_str("{}").unwrap();
+        assert!(!empty.auto_save);
+        assert_eq!(empty.longshot_wait_seconds,10);
+        let old:AppConfig=serde_json::from_str(r#"{"auto_save":true}"#).unwrap();
+        assert!(old.auto_save);
+        let mut bad:AppConfig=serde_json::from_str(r#"{"longshot_wait_seconds":0}"#).unwrap();
+        bad.sanitize();assert_eq!(bad.longshot_wait_seconds,3);
+        bad.longshot_wait_seconds=100;bad.sanitize();assert_eq!(bad.longshot_wait_seconds,30);
+    }
+}
 
 #[cfg(windows)]
 pub fn set_autostart(enabled: bool) -> Result<(), String> {

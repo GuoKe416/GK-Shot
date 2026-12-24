@@ -4,8 +4,8 @@ use std::{collections::{HashMap, hash_map::DefaultHasher}, hash::{Hash, Hasher},
 use cpui::Bitmap;
 use image::RgbaImage;
 
-const WIDTH: u32 = 208;
-const HEIGHT: u32 = 128;
+const WIDTH: u32 = 400;
+const HEIGHT: u32 = 240;
 #[derive(Clone)]
 struct Request { path: String, stamp: u64, video: bool }
 struct Entry { stamp: u64, bitmap: Option<Bitmap> }
@@ -38,7 +38,7 @@ impl Thumbnails {
         let metadata = std::fs::metadata(path).ok()?;
         let mut hash = DefaultHasher::new();
         // Version the disk cache when the preview format changes.
-        (1, path, metadata.len(), metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)).hash(&mut hash);
+        (3, path, metadata.len(), metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)).hash(&mut hash);
         let stamp = hash.finish();
         if !self.entries.get(path).is_some_and(|e| e.stamp == stamp) {
             let request = Request { path: path.into(), stamp, video };
@@ -85,7 +85,7 @@ fn video_frame(path: &Path) -> Option<RgbaImage> {
     use std::process::{Command, Stdio};
     // One scaled raw frame is small enough for the pipe buffer; drain concurrently.
     let mut child = Command::new(ffmpeg()?).args(["-v", "error", "-threads", "1", "-i"])
-        .arg(path).args(["-frames:v", "1", "-an", "-vf", "scale=208:128:force_original_aspect_ratio=decrease,pad=208:128:(ow-iw)/2:(oh-ih)/2:color=0x181c23", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .arg(path).args(["-frames:v", "1", "-an", "-vf", "scale=400:240:force_original_aspect_ratio=decrease,pad=400:240:(ow-iw)/2:(oh-ih)/2:color=0x181c23", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
         .creation_flags(0x08000000).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut pipe = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -110,12 +110,12 @@ mod tests {
     use super::*;
     #[test]
     fn portrait_preview_preserves_aspect_and_centers() {
-        let tile = fit(&RgbaImage::from_pixel(80, 160, image::Rgba([255, 0, 0, 255])));
-        assert_eq!(tile.dimensions(), (208, 128));
-        assert_eq!(tile[(71, 64)][0], 24);
-        assert_eq!(tile[(72, 64)][0], 255);
-        assert_eq!(tile[(135, 64)][0], 255);
-        assert_eq!(tile[(136, 64)][0], 24);
+        let tile = fit(&RgbaImage::from_pixel(800, 1600, image::Rgba([255, 0, 0, 255])));
+        assert_eq!(tile.dimensions(), (400, 240));
+        assert_eq!(tile[(139, 120)][0], 24);
+        assert_eq!(tile[(140, 120)][0], 255);
+        assert_eq!(tile[(259, 120)][0], 255);
+        assert_eq!(tile[(260, 120)][0], 24);
     }
     #[test]
     fn bundled_ffmpeg_produces_a_video_cover() {

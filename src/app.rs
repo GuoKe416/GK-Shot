@@ -135,6 +135,8 @@ pub struct EditorWindow {
     pub editor: Editor,
     pub origin: (f32, f32),
     pub k: f32,
+    pub viewport: crate::viewport::Viewport,
+    pub clip: Rect,
     pub focus_pending: bool,
 }
 
@@ -146,12 +148,24 @@ pub struct LongShotState {
     pub last_scroll: Instant,
     pending_scroll: Option<Instant>,
     end_detector: EndDetector,
-    no_matches: u8,
+    pub preview: cpui::Bitmap,
+    pub wait: Duration,
+    preview_excluded: bool,
     pub stalled: bool,
     pub interval_ms: u64,
     pub step: i32,
     pub done: bool,
     pub cancel: bool,
+}
+
+fn preview_bitmap(img: &RgbaImage) -> cpui::Bitmap {
+    let image=util::thumbnail(img,208,20_000);
+    cpui::Bitmap::from_rgba(image.width(),image.height(),image.into_raw()).expect("capture preview")
+}
+fn place_preview(r:RectPx, screen:(i32,i32,i32,i32), w:i32,h:i32)->(i32,i32) {
+    let (x,y,sw,sh)=screen;
+    let px=if r.right()+w+12<=x+sw {r.right()+12} else if r.x-w-12>=x {r.x-w-12} else {(x+sw-w-12).max(x)};
+    (px,r.y.clamp(y,(y+sh-h).max(y)))
 }
 
 fn startup_tip_window() -> Window {Window::named("gk-shot-startup-tip")}
@@ -217,6 +231,8 @@ pub struct GkShotApp {
     pub tab: Tab,
     pub history: History,
     pub history_filter: Option<bool>,
+    pub history_hovered: Option<String>,
+    pub history_view: crate::history_view::HistoryView,
     history_checked: Instant,
     pub thumbs: crate::thumbnails::Thumbnails,
     pub toasts: Vec<Toast>,
@@ -249,6 +265,7 @@ pub struct GkShotApp {
     tray_lang: Lang,
     startup_tip: Option<Instant>,
     startup_tip_pending: bool,
+    studio_job: Option<Receiver<Result<(),String>>>,
 }
 
 impl GkShotApp {
@@ -268,6 +285,8 @@ impl GkShotApp {
             tab: Tab::Capture,
             history,
             history_filter: None,
+            history_hovered: None,
+            history_view: Default::default(),
             history_checked: Instant::now() - Duration::from_secs(3),
             thumbs: crate::thumbnails::Thumbnails::new(),
             toasts: Vec::new(),
@@ -297,7 +316,7 @@ impl GkShotApp {
             main_open: true,
             quitting: false,
             tray_lang: Lang::Zh,
-            startup_tip: None, startup_tip_pending: false,
+            startup_tip: None, startup_tip_pending: false, studio_job: None,
         };
         app.setup_shortcuts();
         app.setup_tray();
@@ -504,18 +523,35 @@ impl GkShotApp {
 
     fn startup_tip_ui(&mut self, ui: &mut Ui<'_>) {
         let mut open=false;
-        ui.column().fill().p(14).gap(7).bg_surface().bordered().rounded(10).children(|ui| {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.icon(cpui::IconName::Check).text_color(theme::SELECT);
-                ui.text(t(self.lang,"tray.started")).font_semibold();
-                ui.spacer();
-                if ui.button(t(self.lang,"common.close")).icon(cpui::IconName::Close).icon_only().tooltip(t(self.lang,"common.close")).small().ghost().clicked() {
-                    self.startup_tip=None; ui.close_window();
-                }
+        let remaining=self.startup_tip.map(|until|until.saturating_duration_since(Instant::now()).as_secs_f32()).unwrap_or(5.7);
+        let enter=((6.-remaining)/0.22).clamp(0.,1.);
+        let alpha=enter*(remaining/0.25).clamp(0.,1.);
+        ui.column().fill().p(8).children(|ui| {
+            ui.column().fill().p(16).gap(10).bg_surface().bordered().rounded(14).shadow_sm()
+                .opacity(alpha).translate(0.,(1.-enter)*8.).children(|ui| {
+                ui.row().w_fill().items_center().gap(11).children(|ui| {
+                    ui.canvas(38.,38.).paint(|p|theme::paint_logo(p,38.));
+                    ui.column().gap(4).children(|ui| {
+                        ui.text(if self.lang==Lang::Zh {"GK-Shot 已就绪"} else {"GK-Shot is ready"}).font_semibold().text_size(15.);
+                        ui.text(if self.lang==Lang::Zh {"已在系统托盘中运行"} else {"Running in the system tray"}).muted().text_size(11.);
+                    });
+                    ui.spacer();
+                    if ui.button("").icon(cpui::IconName::Close).icon_only().tooltip(t(self.lang,"common.close")).small().ghost().clicked() {
+                        self.startup_tip=None;ui.close_window();
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(format!("{}  {}",t(self.lang,"act.screenshot"),self.cfg.hotkeys.get(Action::Screenshot))).mono().muted().text_size(11.);
+                    ui.spacer();
+                    if ui.button(t(self.lang,"tray.main")).small().primary().clicked() {open=true;}
+                });
+                ui.canvas(cpui::Sizing::FILL,2.).paint(|p| {
+                    let (w,_)=p.size();p.rounded(Rect::new(0.,0.,w,2.),1.,Color::hex(0xEDF1F8));
+                    p.rounded(Rect::new(0.,0.,w*(remaining/6.).clamp(0.,1.),2.),1.,theme::SELECT.alpha(0.55));
+                });
             });
-            ui.text(t(self.lang,"tray.started_hint")).muted().text_sm();
-            if ui.button(t(self.lang,"tray.main")).small().ghost().clicked() {open=true;}
         });
+        ui.request_repaint_after(Duration::from_millis(16));
         if open {self.startup_tip=None;ui.close_window();self.pending_actions.push(Action::MainWindow);}
     }
 
@@ -524,11 +560,12 @@ impl GkShotApp {
             self.startup_tip_pending=false;
             let area=capture::primary_work_area();
             let scale=Self::system_scale();
+            let mut tip_theme=theme::app_theme();tip_theme.background=Color::hex(0).alpha(0.);
             app.open_window(startup_tip_window(),Options::new("GK-Shot · Tray")
-                .app_id("com.gk-shot.startup").theme(theme::app_theme())
-                .size(350.,130.).position((area.right() as f32/scale-366.).max(area.x as f32/scale),
-                    (area.bottom() as f32/scale-146.).max(area.y as f32/scale))
-                .decorations(false).resizable(false).always_on_top(true).skip_taskbar(true).focused(false));
+                .app_id("com.gk-shot.startup").theme(tip_theme)
+                .size(384.,136.).position((area.right() as f32/scale-400.).max(area.x as f32/scale),
+                    (area.bottom() as f32/scale-152.).max(area.y as f32/scale))
+                .transparent(true).decorations(false).resizable(false).always_on_top(true).skip_taskbar(true).focused(false));
             self.startup_tip=Some(Instant::now()+Duration::from_secs(6));
         }
         if self.startup_tip.is_some_and(|until|Instant::now()>=until) {
@@ -543,10 +580,14 @@ impl GkShotApp {
         self.toast(t(self.lang, "pin.restored"), NoticeKind::Ok);
     }
 
+    pub fn studio_async(&mut self, job:impl FnOnce(Lang)->Result<(),String>+Send+'static) {
+        if self.studio_job.is_some() {return;}
+        let (tx,rx)=channel();let lang=self.lang;
+        self.studio_job=Some(rx);
+        std::thread::spawn(move ||{let _=tx.send(job(lang));});
+    }
     pub fn launch_studio(&mut self, edit: bool) {
-        if let Err(error) = crate::studio::launch(edit, self.lang) {
-            self.error_toast("toast.failed", &error);
-        }
+        self.studio_async(move |lang|crate::studio::launch(edit,lang));
     }
 
     // -----------------------------------------------------------------------
@@ -560,9 +601,7 @@ impl GkShotApp {
             Action::LongShot => self.open_overlay(host, OverlayMode::LongShot),
             Action::Record => self.launch_studio(false),
             Action::RecordToggle | Action::RecordPause => {
-                if let Err(error) = crate::studio::recording_action(action == Action::RecordPause, self.lang) {
-                    self.error_toast("toast.failed", &error);
-                }
+                self.studio_async(move |lang|crate::studio::recording_action(action==Action::RecordPause,lang));
             }
             Action::Ocr => self.open_overlay(host, OverlayMode::Ocr),
             Action::ColorPicker => self.open_overlay(host, OverlayMode::ColorPicker),
@@ -667,7 +706,7 @@ impl GkShotApp {
                 self.toast(msg, NoticeKind::Err);
             }
         }
-        if self.cfg.auto_copy && self.cfg.auto_save {
+        if self.cfg.auto_save {
             self.save_image_action(img, false);
         }
     }
@@ -733,6 +772,8 @@ impl GkShotApp {
             editor: Editor::new(img),
             origin: (0.0, 0.0),
             k: 1.0,
+            viewport: crate::viewport::Viewport::default(),
+            clip: Rect::new(0.,0.,0.,0.),
             focus_pending: true,
         });
         host.open_window(window, opts);
@@ -912,8 +953,10 @@ impl GkShotApp {
         let base = image::imageops::crop_imm(&*ov.image, sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32).to_image();
         self.longshot = Some(LongShotState {
             rect,
-            end_detector: EndDetector::new(&base),
-            pending_scroll: None, no_matches: 0,
+            end_detector: EndDetector::new(&base,Instant::now(),Duration::from_secs(self.cfg.longshot_wait_seconds)),
+            preview: preview_bitmap(&base),
+            wait: Duration::from_secs(self.cfg.longshot_wait_seconds), preview_excluded: false,
+            pending_scroll: None,
             stitcher: Stitcher::new(Direction::Vertical, base),
             last_sample: Instant::now() - Duration::from_millis(self.cfg.longshot_interval_ms),
             auto_scroll: false,
@@ -926,51 +969,59 @@ impl GkShotApp {
         });
         let scale = Self::system_scale();
         let screen = capture::screen_info();
-        let (bw, bh) = ((460.0 * scale) as i32, (72.0 * scale) as i32);
-        let (bx, by) = place_bar(rect, (screen.x, screen.y, screen.w, screen.h), bw, bh);
+        let (bw, bh) = ((240.0 * scale) as i32, (540.0 * scale) as i32);
+        let (bx, by) = place_preview(rect, (screen.x, screen.y, screen.w, screen.h), bw, bh);
         host.open_window(
             longshot_window(),
-            Self::bar_options("GK-Shot Long Shot", "com.gk-shot.longshot", 460.0, 72.0, (bx, by), scale),
+            Self::bar_options("GK-Shot Long Shot", "com.gk-shot.longshot", 240.0, 540.0, (bx, by), scale),
         );
     }
 
     fn tick_longshot(&mut self, app: &mut AppControl<'_>) {
         let Some(ls) = self.longshot.as_mut() else { return };
         let now = Instant::now();
-        // Wait for smooth scrolling to settle before comparing and stitching.
-        let settled=ls.pending_scroll.is_some_and(|at| now.duration_since(at)>=Duration::from_millis(240));
-        let sample=if ls.auto_scroll {settled} else {now.duration_since(ls.last_sample)>=Duration::from_millis(ls.interval_ms)};
+        // Keep observing after a wheel event: lazy-loaded content may arrive seconds later.
+        let sample=now.duration_since(ls.last_sample)>=Duration::from_millis(180);
         if sample && !ls.done && !ls.cancel {
             ls.last_sample=now;
-            ls.pending_scroll=None;
             match capture::capture_rect(ls.rect.x,ls.rect.y,ls.rect.w,ls.rect.h,false) {
                 Ok(frame)=>{
-                    let stable=ls.end_detector.observe(&frame);
-                    let result=if stable {StitchResult::NoChange} else {ls.stitcher.feed(&frame)};
-                    match result {
-                        StitchResult::Appended(_)=>{ls.stalled=false;ls.no_matches=0;},
-                        StitchResult::NoChange=>{},
-                        StitchResult::NoMatch=>{
-                            ls.stalled=true; ls.no_matches=ls.no_matches.saturating_add(1);
-                            if ls.auto_scroll && ls.no_matches>=4 {ls.auto_scroll=false;}
-                        },
-                        StitchResult::Limit=>ls.done=true,
+                    if ls.end_detector.observe(&frame,now) {
+                        match ls.stitcher.feed(&frame) {
+                            StitchResult::Appended(_)=>{
+                                ls.stalled=false;ls.pending_scroll=None;
+                                ls.end_detector.progress(now);
+                                ls.preview=preview_bitmap(&ls.stitcher.preview(208,20_000));
+                            },
+                            StitchResult::NoChange=>{
+                                ls.stalled=false;
+                                if ls.pending_scroll.is_some_and(|at|now.duration_since(at)>=Duration::from_millis(1000)) {ls.pending_scroll=None;}
+                                if ls.auto_scroll && ls.end_detector.reached_end(now) {ls.done=true;}
+                            },
+                            StitchResult::NoMatch=>{
+                                ls.stalled=true;
+                                if ls.auto_scroll && ls.pending_scroll.is_some_and(|at|now.duration_since(at)>=ls.wait) {ls.auto_scroll=false;}
+                            },
+                            StitchResult::Limit=>ls.done=true,
+                        }
                     }
-                    if ls.auto_scroll && ls.end_detector.reached_end() {ls.done=true;}
                 },
                 Err(_)=>{ls.auto_scroll=false;ls.stalled=true;},
             }
         }
         if ls.auto_scroll && ls.pending_scroll.is_none() && !ls.done && !ls.cancel
-            && now.duration_since(ls.last_scroll)>=Duration::from_millis(ls.interval_ms.max(300)) {
+            && now.duration_since(ls.last_scroll)>=Duration::from_millis(ls.interval_ms.max(600)) {
             let (ox,oy)=capture::cursor_pos();
-            capture::set_cursor_pos(ls.rect.x+ls.rect.w/2,ls.rect.y+ls.rect.h/2);
-            // Allow Windows to route the wheel to the selected viewport.
+            let (sx,sy)=ls.stitcher.scroll_point().map(|(x,y)|(x as i32,y as i32))
+                .unwrap_or_else(|| if ox>=ls.rect.x && ox<ls.rect.right() && oy>=ls.rect.y && oy<ls.rect.bottom() {
+                    (ox-ls.rect.x,oy-ls.rect.y)
+                } else {(ls.rect.w/2,ls.rect.h/2)});
+            capture::set_cursor_pos(ls.rect.x+sx,ls.rect.y+sy);
             std::thread::sleep(Duration::from_millis(8));
             capture::send_wheel(-ls.step);
-            std::thread::sleep(Duration::from_millis(8));
             capture::set_cursor_pos(ox,oy);
             ls.last_scroll=Instant::now(); ls.pending_scroll=Some(ls.last_scroll);
+            ls.end_detector.wheel_attempt();
         }
         if ls.done || ls.cancel {
             let ls = self.longshot.take().expect("longshot present");
@@ -992,40 +1043,42 @@ impl GkShotApp {
         let mut toggle_auto = false;
         let mut finish = false;
         let mut cancel = false;
-        ui.column().fill().p(10).gap(4).children(|ui| {
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text(t(lang, "longshot.bar")).font_semibold();
-                let progress = tf(lang, "longshot.progress", &[("h", &ls.stitcher.stitched_len().to_string())]);
-                ui.text(progress).muted();
+        // Exclude the preview from capture when a full-screen selection leaves no free side.
+        if !ls.preview_excluded {
+            use cpui::raw_window_handle::{HasWindowHandle,RawWindowHandle};
+            if let Ok(handle)=ui.window_handle() {
+                if let RawWindowHandle::Win32(h)=handle.as_raw() {
+                    ls.preview_excluded=unsafe {windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h.hwnd.get() as _,0x11)!=0};
+                }
+            }
+        }
+        ui.column().fill().p(12).gap(10).bg_surface().children(|ui| {
+            ui.row().w_fill().items_center().gap(8).drag_window().children(|ui| {
+                ui.image(theme::longshot_icon()).size(22.,22.);
+                ui.text(t(lang,"longshot.bar")).font_semibold();
                 ui.spacer();
-                let auto_label = if ls.auto_scroll {
-                    t(lang, "longshot.auto_stop")
-                } else {
-                    t(lang, "longshot.auto")
-                };
-                if ui.button(auto_label).small().outline().clicked() {
-                    toggle_auto = true;
-                }
-                if ui.button(t(lang, "longshot.stop")).small().primary().clicked() {
-                    finish = true;
-                }
-                if ui.button(t(lang, "common.cancel")).small().ghost().clicked() {
-                    cancel = true;
-                }
+                if ui.button(t(lang,"common.cancel")).icon(cpui::IconName::Close).icon_only().tooltip(t(lang,"common.cancel")).small().ghost().clicked() {cancel=true;}
             });
-            let hint = if ls.stalled {
-                t(lang, "longshot.stalled")
-            } else {
-                t(lang, "longshot.hint")
-            };
-            ui.text(hint).muted();
+            ui.text(tf(lang,"longshot.progress",&[("h",&ls.stitcher.stitched_len().to_string())])).text_color(theme::SELECT).text_sm();
+            ui.scroll().w_fill().h_fill().stick_to_end().rounded(8).bg(theme::BG).children(|ui| {
+                ui.column().w_fill().items_center().children(|ui| {
+                    ui.image(&ls.preview).size(ls.preview.size().0 as f32,ls.preview.size().1 as f32);
+                });
+            });
+            let hint=if ls.stalled {t(lang,"longshot.stalled")}
+                else if ls.auto_scroll {t(lang,"longshot.waiting")} else {t(lang,"longshot.hint")};
+            ui.text(hint).muted().text_size(11.);
+            ui.row().w_fill().gap(6).children(|ui| {
+                if ui.button(t(lang,if ls.auto_scroll {"longshot.auto_stop"} else {"longshot.auto"})).small().outline().w_fill().clicked() {toggle_auto=true;}
+                if ui.button(t(lang,"longshot.stop")).small().primary().w_fill().clicked() {finish=true;}
+            });
         });
         if ui.key_pressed(Key::Escape) {
             finish = true;
         }
         if toggle_auto {
             ls.auto_scroll = !ls.auto_scroll;
-            ls.end_detector.reset(); ls.pending_scroll=None; ls.no_matches=0; ls.stalled=false;
+            ls.end_detector.reset(Instant::now()); ls.pending_scroll=None; ls.stalled=false;
             ls.last_scroll = Instant::now() - Duration::from_millis(ls.interval_ms);
         }
         if finish {
@@ -1254,26 +1307,38 @@ impl GkShotApp {
         {
             let (ww, wh) = ui.window_size();
             ui.stack().size(ww, wh).children(|ui| {
-                ui.custom_area(TAG_EDITOR, ww, wh).opaque();
-                let input = UiInput::from_cpui(ui.input());
-
-                // Fit the image below the compact toolbar.
+                let canvas=ui.custom_area(TAG_EDITOR, ww, wh).opaque().response();
+                let pinch=ui.pinch_on(&canvas);
+                let raw=ui.input();
+                let mut input = UiInput::from_cpui(raw);
                 let margin = 14.0_f32;
                 let pw = (ww - 20.0).clamp(200.0, 720.0);
                 let top = win.editor.toolbar_height(pw) + 24.;
-                let avail_w = (ww - margin * 2.0).max(50.0);
-                let avail_h = (wh - top - margin).max(50.0);
-                let iw = win.editor.width() as f32;
-                let ih = win.editor.height() as f32;
-                let k = (avail_w / iw).min(avail_h / ih).max(0.02);
-                let origin = (
-                    (ww - iw * k) * 0.5,
-                    top + (avail_h - ih * k) * 0.5,
-                );
-                win.origin = origin;
-                win.k = k;
-
-                let px = input.pointer.map(|(x, y)| Pt::new((x - origin.0) / k, (y - origin.1) / k));
+                let area=Rect::new(margin,top,(ww-margin*2.).max(50.),(wh-top-62.).max(50.));
+                let (iw,ih)=(win.editor.width() as f32,win.editor.height() as f32);
+                let over=input.pointer.is_some_and(|(x,y)|x>=area.x && y>=area.y && x<area.x+area.w && y<area.y+area.h);
+                if let Some(pinch)=pinch.filter(|_|!win.editor.is_editing_text()) {
+                    win.viewport.zoom(area,(iw,ih),pinch.center,pinch.factor);
+                }
+                let pan_start=over && (raw.middle_pressed || (input.pressed && win.editor.tool==crate::editor::Tool::Select));
+                if pan_start {win.viewport.drag=input.pointer;}
+                let panning=raw.middle_down || (input.down && win.editor.tool==crate::editor::Tool::Select);
+                if panning {
+                    if let (Some(last),Some(now))=(win.viewport.drag,input.pointer) {
+                        win.viewport.pan.0+=now.0-last.0;win.viewport.pan.1+=now.1-last.1;
+                        win.viewport.drag=Some(now);
+                    }
+                } else {win.viewport.drag=None;}
+                if over && pinch.is_none() && !raw.command {
+                    if input.shift {win.viewport.pan.0-=input.scroll;} else {win.viewport.pan.1-=input.scroll;}
+                    win.viewport.pan.0-=raw.scroll_x;
+                }
+                let (origin,k)=win.viewport.layout(area,(iw,ih));
+                win.origin=origin;win.k=k;win.clip=area;
+                // Toolbar and zoom controls never create annotations behind them.
+                if !over || panning {input.pressed=false;input.down=false;input.secondary=false;}
+                input.scroll=0.;
+                let px = input.pointer.filter(|_|over && !panning).map(|(x,y)|Pt::new((x-origin.0)/k,(y-origin.1)/k));
                 let text_active = win.editor.is_editing_text();
                 if !text_active && win.editor.scanning.is_none() {
                     win.editor.handle_input(&input, px);
@@ -1288,7 +1353,7 @@ impl GkShotApp {
                     }
                 }
                 if win.editor.is_editing_text() {
-                    win.editor.text_popup_ui(ui, lang, origin, k, Rect::new(origin.0, origin.1, iw*k, ih*k));
+                    win.editor.text_popup_ui(ui, lang, origin, k, area);
                 }
                 let mut cmds: Vec<EditorCmd> = Vec::new();
                 ui.column().absolute().left(10.).top(10.).w(pw).p(6).gap(4)
@@ -1298,12 +1363,23 @@ impl GkShotApp {
                 if let Some(c) = cmds.into_iter().next() {
                     cmd = Some(c);
                 }
+                ui.row().absolute().left(14.).bottom(10.).w(ww-28.).h(38.).px(10).gap(7).items_center()
+                    .rounded(10).bg_surface().bordered().shadow_sm().children(|ui| {
+                    ui.text(if lang==Lang::Zh {"滚轮移动 · Ctrl+滚轮缩放 · 拖动平移"} else {"Scroll to pan · Ctrl+wheel to zoom · Drag to move"}).muted().text_size(11.);
+                    ui.spacer();
+                    let center=(area.x+area.w/2.,area.y+area.h/2.);
+                    if ui.button("−").small().ghost().w(28.).clicked() {win.viewport.zoom(area,(iw,ih),center,1./1.25);}
+                    ui.text(format!("{:.0}%",k*100.)).mono().text_sm().w(52.);
+                    if ui.button("+").small().ghost().w(28.).clicked() {win.viewport.zoom(area,(iw,ih),center,1.25);}
+                    if ui.button("100%").small().outline().clicked() {win.viewport.zoom(area,(iw,ih),center,1./k);}
+                    if ui.button(if lang==Lang::Zh {"适应窗口"} else {"Fit"}).small().outline().clicked() {win.viewport.fit();}
+                });
                 ui.request_repaint();
             });
         }
         if let Some(c) = cmd {
             match c {
-                EditorCmd::Rotate => win.editor.rotate_clockwise(),
+                EditorCmd::Rotate => {win.editor.rotate_clockwise();win.viewport.fit();},
                 EditorCmd::LongShot => {},
                 EditorCmd::Copy => {
                     let img = win.editor.bake();
@@ -1652,7 +1728,7 @@ impl App for GkShotApp {
         } else if tag == TAG_EDITOR {
             if let Some(win) = self.editor_win.as_mut() {
                 frame.rect(rect, Color::hex(0xEEF1F7));
-                win.editor.paint(frame, win.origin, win.k, frame.bounds());
+                win.editor.paint(frame, win.origin, win.k, win.clip);
                 let (w, h) = (win.editor.width() as f32 * win.k, win.editor.height() as f32 * win.k);
                 crate::overlay::stroke_rect_frame(
                     frame,
@@ -1700,6 +1776,27 @@ impl App for GkShotApp {
             });
         }
 
+        if let Some(result)=self.studio_job.as_ref().and_then(|rx|match rx.try_recv() {
+            Ok(result)=>Some(result),Err(TryRecvError::Disconnected)=>Some(Err("Video Studio did not respond".into())),Err(TryRecvError::Empty)=>None,
+        }) {
+            self.studio_job=None;
+            if let Err(error)=result {self.error_toast("toast.failed",&error);}
+        }
+        if let Some(result)=self.history_view.job.as_ref().and_then(|rx|rx.try_recv().ok()) {
+            self.history_view.job=None;
+            let zh=self.lang==Lang::Zh;
+            match result {
+                crate::history_view::BatchResult::Removed {paths,failed}=>{
+                    self.history.remove_paths(&paths);
+                    self.history_view.selected.retain(|p|!paths.contains(p));
+                    self.thumbs.clear();
+                    self.toast(if zh {format!("已移除 {} 条记录，{} 项未完成",paths.len(),failed)} else {format!("Removed {} records, {failed} incomplete",paths.len())},if failed==0 {NoticeKind::Ok} else {NoticeKind::Err});
+                },
+                crate::history_view::BatchResult::Exported {copied,failed}=>{
+                    self.toast(if zh {format!("已导出 {copied} 个文件，{failed} 项失败")} else {format!("Exported {copied} files, {failed} failed")},if failed==0 {NoticeKind::Ok} else {NoticeKind::Err});
+                },
+            }
+        }
         self.tick_startup_tip(app);
         self.poll_desktop_events(app);
         self.poll_channels(app);
@@ -1746,13 +1843,13 @@ mod ui_tests {
         let (rec_tx,rec_rx)=channel();
         GkShotApp {
             cfg:AppConfig::default(),updates:Updates::new(Instant::now()),media_runtime:None,media_ready:false,key_input:String::new(),
-            lang:Lang::Zh,tab:Tab::Capture,history:History::default(),history_filter:None,history_checked:Instant::now(),
+            lang:Lang::Zh,tab:Tab::Capture,history:History::default(),history_filter:None,history_hovered:None,history_view:Default::default(),history_checked:Instant::now(),
             thumbs:crate::thumbnails::Thumbnails::new(),toasts:Vec::new(),next_toast_id:1,
             overlay:None,pins:Vec::new(),next_pin_id:0,editor_win:None,next_editor_id:0,ocr_dialog:None,
             ocr_pending:Vec::new(),longshot:None,recording:None,rec_tx,rec_rx,rec_encoding:None,
             shortcuts:None,shortcut_map:HashMap::new(),tray:None,instance:None,bg_started:false,
             pending_actions:Vec::new(),hotkey_capture:None,hotkey_draft:String::new(),hotkey_listening:false,
-            hotkey_error:None,main_open:true,quitting:false,tray_lang:Lang::Zh,startup_tip:None,startup_tip_pending:false,
+            hotkey_error:None,main_open:true,quitting:false,tray_lang:Lang::Zh,startup_tip:None,startup_tip_pending:false,studio_job:None,
         }
     }
     struct Preview {app:GkShotApp,source:Option<Rect>,result:Option<Rect>,tip:bool}
@@ -1794,7 +1891,7 @@ mod ui_tests {
             save(&target,name);
         }
         let mut preview=Preview {app:fixture(),source:None,result:None,tip:true};
-        let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(350.,130.,1.25).unwrap();
+        let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(384.,136.,1.25).unwrap();
         for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"startup-tray");
     }
     #[test]
@@ -1819,5 +1916,78 @@ mod ui_tests {
             let s=target.snapshot();
             assert_eq!((s.width,s.height),(1225,825));
         }
+    }
+
+    #[test]
+    fn history_grid_and_longshot_editor_previews() {
+        struct PreviewApp {app:GkShotApp,mode:u8}
+        impl App for PreviewApp {
+            fn ui(&mut self,ui:&mut Ui<'_>) {
+                if self.mode==3 {ui.open_dialog("history-remove");}
+                match self.mode {0|3=>self.app.main_ui(ui),1=>self.app.longshot_ui(ui),_=>self.app.editor_ui(ui)}
+            }
+            fn paint(&mut self,tag:u32,frame:&mut Frame<'_>,r:Rect) {self.app.paint(tag,frame,r);}
+        }
+        let out=PathBuf::from("target/capture-ui-validation");std::fs::create_dir_all(&out).unwrap();
+        let mut long=RgbaImage::from_pixel(720,3600,image::Rgba([248,250,255,255]));
+        for n in 0..18 {
+            crate::shape::draw_text(&mut long,&format!("GK-Shot · 第 {} 段内容\n截图、识别与翻译",n+1),Pt::new(28.,30.+n as f32*200.),28.,Color::hex(0x293C5E));
+        }
+        let first=image::imageops::crop_imm(&long,0,0,720,480).to_image();
+        first.save(out.join("history-source.png")).unwrap();
+        let mut app=fixture();app.tab=Tab::History;
+        for n in 0..6 {
+            let path=out.join(format!("capture-{n}.png"));first.save(&path).unwrap();
+            app.history.items.push(crate::history::HistoryItem {path:path.to_string_lossy().into(),ts:"2026-12-23 18:20:00".into(),w:720,h:480,bytes:24576,recording:false,created_at:n,duration_ms:None});
+        }
+        let video=PathBuf::from("target/keys-qa-5tv2a5fq/source.mp4");
+        if video.is_file() {app.history.items.insert(1,crate::history::HistoryItem {path:video.to_string_lossy().into(),ts:"2026-12-23 18:21:00".into(),w:1280,h:720,bytes:1523456,recording:true,created_at:10,duration_ms:Some(12500.)});}
+        app.history_hovered=Some(app.history.items[0].path.clone());
+        let mut preview=PreviewApp {app,mode:0};
+        let mut ctx=cpui::Context::new(theme::app_theme());ctx.input.pointer=Some((100.,190.));let mut target=cpui::Offscreen::new(980.,720.,1.25).unwrap();
+        for _ in 0..15 {preview.app.thumbs.poll();ctx.frame(&mut target,&mut preview);std::thread::sleep(Duration::from_millis(20));}
+        save(&target,"history-grid");
+        preview.app.history_view.selecting=true;
+        preview.app.history_view.selected.insert(preview.app.history.items[0].path.clone());
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"history-manage");
+        ctx.input.pointer=Some((172.,212.));ctx.input.pressed=true;ctx.input.down=true;ctx.frame(&mut target,&mut preview);
+        ctx.input.released=true;ctx.input.down=false;ctx.frame(&mut target,&mut preview);
+        assert!(preview.app.history_view.selected.is_empty(),"A checkbox click must toggle selection once, without opening the file");
+        preview.mode=3;preview.app.history_view.removal=vec![preview.app.history.items[0].path.clone()];
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);std::thread::sleep(Duration::from_millis(80));}save(&target,"history-remove");
+        let now=Instant::now();
+        preview.app.longshot=Some(LongShotState {rect:RectPx::new(0,0,720,480),stitcher:Stitcher::new(Direction::Vertical,long.clone()),last_sample:now,auto_scroll:true,last_scroll:now,pending_scroll:None,
+            end_detector:EndDetector::new(&first,now,Duration::from_secs(10)),preview:preview_bitmap(&long),wait:Duration::from_secs(10),preview_excluded:true,
+            stalled:false,interval_ms:500,step:360,done:false,cancel:false});
+        preview.mode=1;
+        let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(240.,540.,1.25).unwrap();
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"longshot-preview");
+        preview.mode=2;
+        preview.app.editor_win=Some(EditorWindow {uid:1,window:editor_window(1),title:"Long capture".into(),editor:Editor::new(long),origin:(0.,0.),k:1.,viewport:crate::viewport::Viewport::default(),clip:Rect::new(0.,0.,0.,0.),focus_pending:false});
+        let mut ctx=cpui::Context::new(theme::app_theme());let mut target=cpui::Offscreen::new(1040.,740.,1.25).unwrap();
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"longshot-fit");
+        preview.app.editor_win.as_mut().unwrap().viewport.scale=Some(1.);
+        for _ in 0..3 {ctx.frame(&mut target,&mut preview);}save(&target,"longshot-100");
+        let win=preview.app.editor_win.as_ref().unwrap();
+        assert_eq!(win.k,1.);assert_eq!(win.editor.height(),3600);
+        let before=win.origin.1;
+        ctx.input.pointer=Some((400.,300.));ctx.input.scroll=100.;ctx.frame(&mut target,&mut preview);
+        assert!((preview.app.editor_win.as_ref().unwrap().origin.1-before+100.).abs()<0.1);
+        preview.app.editor_win.as_mut().unwrap().editor.tool=crate::editor::Tool::Text;
+        ctx.frame(&mut target,&mut preview);
+        let win=preview.app.editor_win.as_ref().unwrap();let point=(win.origin.0+100.,win.clip.y+100.);
+        let expected=Pt::new((point.0-win.origin.0)/win.k,(point.1-win.origin.1)/win.k);
+        ctx.input.pointer=Some(point);ctx.input.pressed=true;ctx.input.down=true;ctx.frame(&mut target,&mut preview);
+        assert!(preview.app.editor_win.as_ref().unwrap().editor.is_editing_text());
+        ctx.input.released=true;ctx.input.down=false;ctx.frame(&mut target,&mut preview);
+        ctx.frame(&mut target,&mut preview);ctx.input.text="Zoom annotation".into();ctx.frame(&mut target,&mut preview);
+        assert_eq!(preview.app.editor_win.as_ref().unwrap().editor.text_edit.as_ref().map(|te|te.text.as_str()),Some("Zoom annotation"));
+        ctx.input.keys.push(Key::Enter);ctx.frame(&mut target,&mut preview);
+        let win=preview.app.editor_win.as_ref().unwrap();
+        assert!(matches!(&win.editor.shapes.last().unwrap().kind,crate::shape::ShapeKind::Text {pos,text,..}
+            if text=="Zoom annotation" && (pos.x-expected.x).abs()<0.1 && (pos.y-expected.y).abs()<0.1));
+        // A press on the zoom controls cannot start another text annotation behind them.
+        ctx.input.pointer=Some((700.,716.));ctx.input.pressed=true;ctx.frame(&mut target,&mut preview);
+        assert!(!preview.app.editor_win.as_ref().unwrap().editor.is_editing_text());
     }
 }

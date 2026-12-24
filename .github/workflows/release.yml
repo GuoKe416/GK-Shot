@@ -17,10 +17,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Prepare pinned native build dependency
+        run: python -m pip install --target target/studio-build/build-tools libclang==18.1.1
       - name: Test Rust application
         run: cargo test --locked
       - name: Build complete application
         shell: pwsh
+        env:
+          LIBCLANG_PATH: ${{ github.workspace }}/target/studio-build/build-tools/clang/native
         run: ./tools/build.ps1
       - name: Verify the Rust Studio package
         run: python ./tools/check_studio.py
@@ -45,6 +49,8 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             Write-Output 'Release already published; this build is available as a workflow artifact.'
           } else {
-            gh release create $env:GITHUB_REF_NAME target/release-assets/* --title "GK-Shot $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+            python -c "from pathlib import Path; text=Path('docs/release-notes.md').read_text(encoding='utf-8'); Path('target/release-body.md').write_text(text.split('\n## GK-Shot ',1)[0].strip()+'\n',encoding='utf-8')"
+            if ($LASTEXITCODE -ne 0) { throw 'Release notes preparation failed.' }
+            gh release create $env:GITHUB_REF_NAME target/release-assets/* --title "GK-Shot $env:GITHUB_REF_NAME" --notes-file target/release-body.md --verify-tag
             if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
           }

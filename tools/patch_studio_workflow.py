@@ -22,6 +22,57 @@ def patch_studio_workflow(source):
         dest.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(ROOT/"studio-overrides"/path,dest)
     handlers="electron/ipc/handlers.ts"
+    transcription="src/lib/ai-edition/store/transcriptionStore.ts"
+    edit(source,transcription,'import { useProjectStore, waitForDocumentSaves }',
+         'import { useProjectStore } from "./projectStore";',
+         'import { useProjectStore, waitForDocumentSaves } from "./projectStore";')
+    edit(source,transcription,'// GK await the recording seed before remembering a background verdict.',
+         '\tif (!isPermanentFailure(failure.kind)) return;\n\tconst project = useProjectStore.getState();',
+         '\tif (!isPermanentFailure(failure.kind)) return;\n\t// GK await the recording seed before remembering a background verdict.\n\tif ((await waitForDocumentSaves()) !== "idle") return;\n\tconst project = useProjectStore.getState();')
+    edit(source,transcription,'// GK background transcripts must preserve an in-flight recording seed.',
+         '\t\t// The user may have switched projects while whisper was working',
+         '\t\t// GK background transcripts must preserve an in-flight recording seed.\n\t\tif ((await waitForDocumentSaves()) !== "idle" || controller.signal.aborted || !isCurrentRun(assetId, runId)) {\n\t\t\tdropJob(assetId, runId);\n\t\t\treturn;\n\t\t}\n\t\t// The user may have switched projects while whisper was working')
+    edit(source,"src/lib/ai-edition/store/transcriptionStore.test.ts",'waits for the recording seed before saving background transcription',
+         '\tit("remembers a no-audio verdict on the asset and never retries it by itself", async () => {', '''
+    it.each(["no-audio", "speech"])("waits for the recording seed before saving background transcription: %s", async (outcome) => {
+        const { insertAssetClip } = await import("../document/timeline");
+        const { documentSchema } = await import("../schema");
+        const doc = documentSchema.parse(makeDoc(["asset_1"]));
+        loadDocument(doc);
+        const transcription = deferred();
+        transcribeMocks.transcribeAsset.mockImplementation(async () => {
+            await transcription.promise;
+            if (outcome === "no-audio") throw new Error("No audio track found in this video.");
+            return transcriptFor("asset_1");
+        });
+        useTranscriptionStore.getState().sync(doc);
+        const writing = deferred();
+        bridgeMocks.save.mockImplementationOnce(async (document: AxcutDocument) => {
+            await writing.promise;
+            return { success: true, document };
+        });
+        const seeded = insertAssetClip(doc, 0, {
+            id: "recording-clip", assetId: "asset_1", sourceStartSec: 0, sourceEndSec: 6,
+            origin: "system", reason: "Auto-imported recording",
+        });
+        const seedSave = useProjectStore.getState().saveDocument(seeded, { history: false });
+        transcription.release();
+        try {
+            for (let i = 0; i < 10; i++) await Promise.resolve();
+            expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
+        } finally {
+            writing.release();
+            await seedSave;
+            await whenTranscriptionIdle();
+        }
+        const saved = useProjectStore.getState().document!;
+        expect(saved.timeline.clips).toHaveLength(1);
+        expect(saved.timeline.clips[0].id).toBe("recording-clip");
+        if (outcome === "no-audio") expect(saved.assets[0].transcriptionFailure?.kind).toBe("no-audio");
+        else expect(saved.transcripts).toHaveLength(1);
+    });
+
+    it("remembers a no-audio verdict on the asset and never retries it by itself", async () => {''')
     startup_test=source/"electron/recording/GkStartup.test.ts"
     shutil.copy2(ROOT/"studio-tests/GkStartup.test.ts",startup_test)
     shutil.copy2(ROOT/"fixtures/recording/windows-paused.mp4.gz",startup_test.with_name("gk-windows-paused.mp4.gz"))

@@ -47,7 +47,8 @@ pub fn setup_window(root: &Path) -> Result<()> {
     cpui::run(
         cpui::Options::new(STUDIO)
             .app_id("com.gk-shot.video-setup")
-            .size(530., 205.)
+            .size(560., 260.)
+            .theme(crate::video_prompt::theme())
             .decorations(false)
             .resizable(false),
         DownloadWindow {
@@ -91,12 +92,13 @@ impl cpui::App for DownloadWindow {
     fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
         ui.column()
             .fill()
-            .p(20)
-            .gap(14)
+            .p(24)
+            .gap(16)
             .bg_surface()
             .children(|ui| {
                 ui.row()
                     .w_fill()
+                    .gap(10)
                     .items_center()
                     .drag_window()
                     .children(|ui| {

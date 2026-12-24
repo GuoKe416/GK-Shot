@@ -145,7 +145,12 @@ fn create(
         overlay,
     })
 }
+#[path="../../shared-ui/video_prompt.rs"]
+mod video_prompt;
 fn main() {
+    if env::args().any(|a|a=="--gk-confirm-video-download") {
+        std::process::exit(if video_prompt::run(env::args().any(|a|a=="--zh")) {0} else {2});
+    }
     if let Err(e) = run() {
         eprintln!("{e}");
         if env::args().any(|a| a == "--gk-keys") { return; }

@@ -1,6 +1,21 @@
 //! Use Shell item IDs instead of Explorer command-line parsing (spaces, commas, Unicode).
 use std::path::Path;
 
+/// Prefer the Recycle Bin; Windows asks before a permanent deletion if recycling is unavailable.
+pub fn recycle_file(path:&Path)->Result<(),String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::*;
+    let absolute=path.canonicalize().map_err(|e|e.to_string())?;
+    let name=absolute.to_string_lossy();
+    let name=if let Some(unc)=name.strip_prefix(r"\\?\UNC\") {format!(r"\\{unc}")} else {name.strip_prefix(r"\\?\").unwrap_or(&name).to_string()};
+    let wide:Vec<u16>=std::ffi::OsStr::new(&name).encode_wide().chain([0,0]).collect();
+    let mut operation=SHFILEOPSTRUCTW::default();
+    operation.wFunc=FO_DELETE;operation.pFrom=wide.as_ptr();
+    operation.fFlags=(FOF_ALLOWUNDO|FOF_SILENT|FOF_WANTNUKEWARNING) as u16;
+    let result=unsafe {SHFileOperationW(&mut operation)};
+    if result==0 && operation.fAnyOperationsAborted==0 {Ok(())} else {Err(format!("File removal cancelled or failed ({result})"))}
+}
+
 pub fn reveal_file(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{System::Com::*, UI::Shell::*};

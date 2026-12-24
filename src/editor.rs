@@ -655,8 +655,11 @@ impl Editor {
         ui.with_theme(theme, |ui| ui.key("image-text-input", |ui| {
             ui.column().absolute().left(x).top(y).w(w).h(h).overflow_hidden().children(|ui| {
                 let response = ui.text_input(&mut te.text).placeholder(t(lang,"editor.text_placeholder"))
-                    .w_fill().autofocus();
+                    .w_fill().autofocus().response();
                 submit = response.submitted();
+                // The press creating this input still belongs to the canvas. Restore focus
+                // on the next pass as well, so typing works without a second click.
+                if !outside && !submit {ui.focus(&response);}
             });
         }));
         te.focused = true;
@@ -832,7 +835,7 @@ impl Editor {
                 (EditorCmd::Qr,"editor.qr",IconName::Table),
             ] {
                 if cmd == EditorCmd::LongShot && !self.allow_longshot { continue; }
-                let icon:cpui::IconSource = if cmd==EditorCmd::Qr { (&qr_icon).into() } else { icon.into() };
+                let icon:cpui::IconSource = if cmd==EditorCmd::Qr { (&qr_icon).into() } else if cmd==EditorCmd::LongShot { crate::theme::longshot_icon().into() } else { icon.into() };
                 if ui.button(t(lang,key)).icon(icon).icon_only().small().w(26.).ghost()
                     .tooltip(t(lang,key)).disabled(busy).clicked() { self.commit_text(); cmds.push(cmd); }
             }

@@ -62,7 +62,26 @@ pub fn app_theme() -> Theme {
     t.radius = 10.0;
     t.radius_sm = 8.0;
     t.radius_lg = 14.0;
+    t.motion = 0.16;
     t
+}
+
+/// A page with folded edges and a scroll track, shared by all long-capture entries.
+pub fn longshot_icon() -> &'static cpui::Bitmap {
+    static ICON: std::sync::OnceLock<cpui::Bitmap> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let mut image = image::RgbaImage::new(48,48);
+        let color=Color::hex(0x374151);
+        for (a,b) in [((12.,5.),(32.,5.)),((12.,5.),(12.,43.)),((12.,43.),(32.,43.)),
+            ((32.,5.),(32.,16.)),((32.,32.),(32.,43.)),((18.,13.),(26.,13.)),
+            ((18.,21.),(26.,21.)),((18.,29.),(26.,29.)),((18.,37.),(26.,37.)),
+            ((39.,14.),(39.,34.)),((35.,18.),(39.,14.)),((39.,14.),(43.,18.)),
+            ((35.,30.),(39.,34.)),((39.,34.),(43.,30.))] {
+            crate::shape::apply_shape(&mut image, &crate::shape::Shape::new(
+                crate::shape::ShapeKind::Line { from: crate::util::Pt::new(a.0,a.1), to: crate::util::Pt::new(b.0,b.1) },color,2.4));
+        }
+        cpui::Bitmap::from_rgba(48,48,image.into_raw()).expect("long capture icon")
+    })
 }
 
 /// Draw the GK-Shot logo (rounded accent tile with a white capture frame) with the CPUI painter.

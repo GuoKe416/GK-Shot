@@ -40,25 +40,14 @@ pub fn manifest() -> &'static Manifest {
     })
 }
 
+/// Use the branded CPUI helper supplied by both host executables.
 pub fn confirm_download(zh: bool) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let spec = manifest();
-    let download = spec.archive_bytes as f64 / 1048576.;
-    let installed = spec.files.iter().map(|f| f.bytes).sum::<u64>() as f64 / 1048576.;
-    let message = if zh {
-        format!("首次使用录屏或视频编辑，需要下载 {download:.1} MiB 的视频组件，安装后占用约 {installed:.1} MiB。\n\n下载来源：npmmirror 国内镜像，GitHub 备用。速度受网络影响，支持断点续传与失败重试。\n取消后仍可正常截图和识字。\n\n是否现在下载？")
-    } else {
-        format!("Recording and video editing need an additional {download:.1} MiB download ({installed:.1} MiB installed).\n\nSource: npmmirror, with GitHub as fallback. Speed depends on your connection. Downloads can resume and retry.\nCapture and OCR remain available if you cancel.\n\nDownload now?")
-    };
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide(&message).as_ptr(),
-            wide("GK-Shot").as_ptr(),
-            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
-        ) == IDYES
-    }
+    use std::os::windows::process::CommandExt;
+    let Ok(exe)=std::env::current_exe() else {return false;};
+    let mut command=std::process::Command::new(exe);
+    command.arg("--gk-confirm-video-download").creation_flags(0x08000000);
+    if zh {command.arg("--zh");}
+    command.status().is_ok_and(|s|s.success())
 }
 
 #[derive(Clone, Debug, PartialEq)]

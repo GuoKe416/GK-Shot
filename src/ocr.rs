@@ -40,6 +40,7 @@ impl Drop for JobDir {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
+#[derive(Clone)]
 struct Tile {
     path: PathBuf,
     original: PathBuf,
@@ -122,12 +123,12 @@ fn prepare_tiles(img: &RgbaImage, dir: &Path) -> Result<Vec<Tile>, String> {
             let crop = imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
             let original = dir.join(format!("source_{}.png", tiles.len()));
             crop.save(&original).map_err(|e| e.to_string())?;
-            let (prepared, scale) = prepare(&crop);
+            let scale=if crop.height()<180 {3.} else {2.};
+            let prepared_size=((crop.width() as f32*scale) as u32+PAD*2,(crop.height() as f32*scale) as u32+PAD*2);
             let path = dir.join(format!("tile_{}.png", tiles.len()));
-            prepared.save(&path).map_err(|e| format!("OCR image: {e}"))?;
             tiles.push(Tile {
                 path, original, origin: (x0, y0), core: (x, y, (x + TILE_WIDTH).min(img.width()), (y + TILE).min(img.height())),
-                prepared_size: prepared.dimensions(), scale,
+                prepared_size, scale,
             });
         }
     }
@@ -179,41 +180,92 @@ fn recognition_model(language: &str) -> Result<(&'static str,&'static str),Strin
     })
 }
 
-/// The native engine runs in a child process, isolated from the UI and bounded by a deadline.
-fn recognize_rapid(tiles: &[Tile], dir: &Path, engine: &Path, language: &str) -> Result<Vec<TileResult>, String> {
-    struct Worker(std::process::Child);
-    impl Drop for Worker {
-        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
-    }
-    let (model, keys)=recognition_model(language)?;
+/// One model stays warm between requests. Language changes replace it; idle engines are reaped.
+struct RapidRequest {
+    tiles: Vec<Tile>, engine: PathBuf, language: String,
+    reply: Sender<Result<Vec<TileResult>,String>>,
+}
+struct Worker(std::process::Child);
+impl Drop for Worker {
+    fn drop(&mut self) {let _=self.0.kill();let _=self.0.wait();}
+}
+struct RapidProcess {
+    _child: Worker,
+    stdin: std::process::ChildStdin,
+    rx: std::sync::mpsc::Receiver<String>,
+    key: (PathBuf,&'static str),
+    _job: std::os::windows::io::OwnedHandle,
+}
+fn recognize_rapid(tiles: &[Tile], _dir: &Path, engine: &Path, language: &str) -> Result<Vec<TileResult>, String> {
+    static SERVICE: std::sync::OnceLock<Sender<RapidRequest>>=std::sync::OnceLock::new();
+    let service=SERVICE.get_or_init(|| {
+        let (tx,requests)=channel::<RapidRequest>();
+        std::thread::spawn(move || {
+            let mut process:Option<RapidProcess>=None;
+            loop {
+                let request=match requests.recv_timeout(Duration::from_secs(120)) {
+                    Ok(r)=>r,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{process=None;continue;},
+                    Err(_)=>break,
+                };
+                let result=(|| {
+                    let (model,keys)=recognition_model(&request.language)?;
+                    if !process.as_ref().is_some_and(|p|p.key==(request.engine.clone(),model)) {
+                        process=None;
+                        process=Some(RapidProcess::start(&request.engine,model,keys)?);
+                    }
+                    process.as_mut().unwrap().recognize(&request.tiles)
+                })();
+                if result.is_err() {process=None;}
+                let _=request.reply.send(result);
+            }
+        });
+        tx
+    });
+    let (reply,rx)=channel();
+    service.send(RapidRequest {tiles:tiles.to_vec(),engine:engine.into(),language:language.into(),reply}).map_err(|e|e.to_string())?;
+    rx.recv().map_err(|e|e.to_string())?
+}
+impl RapidProcess {
+fn start(engine:&Path,model:&'static str,keys:&str)->Result<Self,String> {
     for file in [model,keys] {
         if !engine.join("models").join(file).is_file() {return Err(format!("Missing offline OCR model: {file}. Please install the complete GK-Shot package."));}
     }
-    let mut cmd = Command::new(engine.join("RapidOCR-json.exe"));
+    let mut cmd=Command::new(engine.join("RapidOCR-json.exe"));
     cmd.current_dir(engine).args([
-        "--ensureAscii=1", "--det=ch_PP-OCRv4_det_infer.onnx", &format!("--rec={model}"),
-        &format!("--keys={keys}"), "--maxSideLen=4096", "--numThread=4",
-
-    ]).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::from(fs::File::create(dir.join("rapid-error.txt")).map_err(|e| e.to_string())?));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = Worker(cmd.spawn().map_err(|e| format!("Cannot start OCR engine: {e}"))?);
-    let mut stdin = child.0.stdin.take().ok_or("OCR input unavailable")?;
-    let stdout = child.0.stdout.take().ok_or("OCR output unavailable")?;
-    let (tx, rx) = channel();
+        "--ensureAscii=1","--det=ch_PP-OCRv4_det_infer.onnx",&format!("--rec={model}"),
+        &format!("--keys={keys}"),"--maxSideLen=4096","--numThread=4",
+    ]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    use std::os::windows::{process::CommandExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}};
+    cmd.creation_flags(0x0800_0000);
+    let mut child=Worker(cmd.spawn().map_err(|e|format!("Cannot start OCR engine: {e}"))?);
+    // Closing the app also closes this job handle, so a warm engine cannot become an orphan.
+    let job=unsafe {
+        use windows_sys::Win32::System::JobObjects::*;
+        let raw=CreateJobObjectW(std::ptr::null(),std::ptr::null());
+        if raw.is_null() {return Err(std::io::Error::last_os_error().to_string());}
+        let job=OwnedHandle::from_raw_handle(raw);
+        let mut info:JOBOBJECT_EXTENDED_LIMIT_INFORMATION=std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(raw,JobObjectExtendedLimitInformation,&info as *const _ as _,std::mem::size_of_val(&info) as u32)==0
+            || AssignProcessToJobObject(raw,child.0.as_raw_handle())==0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        job
+    };
+    let stdin=child.0.stdin.take().ok_or("OCR input unavailable")?;
+    let stdout=child.0.stdout.take().ok_or("OCR output unavailable")?;
+    let (tx,rx)=channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            match line {
-                Ok(line) if line.starts_with('{') => { if tx.send(line).is_err() { break; } }
-                Err(_) => break,
-                _ => {}
-            }
+            match line {Ok(line) if line.starts_with('{')=>{if tx.send(line).is_err(){break;}},Err(_)=>break,_=>{}}
         }
     });
+    Ok(Self {_child:child,stdin,rx,key:(engine.into(),model),_job:job})
+}
+fn recognize(&mut self, tiles:&[Tile])->Result<Vec<TileResult>,String> {
+    let stdin=&mut self.stdin;
+    let rx=&self.rx;
     let started = Instant::now();
     let mut results = Vec::new();
     for tile in tiles {
@@ -248,6 +300,7 @@ fn recognize_rapid(tiles: &[Tile], dir: &Path, engine: &Path, language: &str) ->
         };
         let (mut result, score) = recognize(&tile.original, false)?;
         if score < 0.85 {
+            ensure_enhanced(tile)?;
             let (enhanced, enhanced_score) = recognize(&tile.path, true)?;
             if enhanced_score > score { result = enhanced; }
         }
@@ -255,8 +308,18 @@ fn recognize_rapid(tiles: &[Tile], dir: &Path, engine: &Path, language: &str) ->
     }
     Ok(results)
 }
+}
+
+fn ensure_enhanced(tile:&Tile)->Result<(),String> {
+    if !tile.path.is_file() {
+        let crop=image::open(&tile.original).map_err(|e|e.to_string())?.into_rgba8();
+        prepare(&crop).0.save(&tile.path).map_err(|e|format!("OCR image: {e}"))?;
+    }
+    Ok(())
+}
 
 fn recognize_windows(tiles: &[Tile], language: &str, dir: &Path) -> Result<Vec<TileResult>, String> {
+    for tile in tiles {ensure_enhanced(tile)?;}
     let script = dir.join("recognize.ps1");
     fs::write(&script, OCR_SCRIPT).map_err(|e| e.to_string())?;
     let manifest = dir.join("images.json");
@@ -392,6 +455,20 @@ fn assemble(tiles: &[Tile], results: Vec<TileResult>) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual OCR timing, uses bundled models"]
+    fn recognition_timing() {
+        for name in ["mixed-small", "mixed-low-contrast"] {
+            let img=image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tools/fixtures/ocr/{name}.png"))).unwrap().to_rgba8();
+            for run in 1..=3 {
+                let started=Instant::now();
+                let doc=recognize_document(&img, "").unwrap();
+                println!("OCR {name} run {run}: {} ms | {}",started.elapsed().as_millis(),doc.text.replace('\n'," "));
+                assert!(!doc.text.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn all_eleven_languages_use_a_bundled_model_and_dictionary() {

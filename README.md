@@ -29,6 +29,8 @@
 2. 安装版直接运行安装向导；便携版请完整解压到新目录，保留 `ocr` 和 `studio` 文件夹，双击 **`GK-Shot.exe`**。无需单独安装 Node.js 或 Python。
 3. 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> 框选屏幕。按 <kbd>Enter</kbd> 复制，或按 <kbd>Shift</kbd> + <kbd>Enter</kbd> 将截图钉在屏幕上。
 
+当前版本 **0.3.1**：改进鼠标居中智能缩放、局部区域长截图与懒加载等待，增加历史分页和跨页批量管理，并优化 OCR 模型复用与通知体验。完整改动见 [更新日志](docs/release-notes.md)。
+
 > 录屏工作室使用系统的 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)。若系统缺少该组件，请安装常青版（Evergreen）。11 种语言的 OCR 模型随包提供。安装和启动不会自动下载视频组件；首次使用录屏或视频编辑时，会提示确认下载约 49.4 MiB 的组件，确认后主窗口底部显示下载进度。优先使用 npmmirror 国内镜像，失败后切换同文件的 GitHub 备用源；支持断点续传、校验和重试，后续使用复用本地缓存。取消下载仍可正常截图与 OCR；实际速度取决于网络。首次生成视频字幕还需下载语音模型。
 
 ## 截图与识字
@@ -48,6 +50,10 @@
 ![截图主窗口与常用工具](docs/screenshot-main.png)
 
 </details>
+
+截图文件默认不自动保存，可在设置中开启；手动保存始终可用。长截图默认等待页面持续无变化 10 秒并经过多次滚动确认后结束，设置中可调整为 3–30 秒；侧栏实时预览已拼接内容，完成后可使用滚轮移动、Ctrl+滚轮缩放、中键或移动工具拖动，支持 100% 与适应窗口。
+
+历史以每行 5 个缩略图展示，每页 100 条，蓝色标签表示截图，紫色标签表示录屏。悬停可复制、钉图、编辑、识字、定位或移除；「批量管理」支持全选本页、反选、跨页选择、批量导出和批量移除，导出同名文件会另存新名称。
 
 ## 截图翻译
 
@@ -105,7 +111,7 @@
 
 **移除历史记录会删除原文件吗？**
 
-不会。移除和清空历史只更新索引。需要找到原文件时，点击该条记录的 **定位文件**。
+移除时会显示确认框，默认只移除历史记录。可勾选「同时删除原文件」将所选文件移入 Windows 回收站，无法回收时由系统进一步确认；取消或删除失败的项目会保留在历史中。单条、批量移除与清空历史使用相同规则。
 
 **如何升级，配置和录屏存在哪里？**
 
@@ -120,7 +126,7 @@
 
 ## 从源码构建
 
-在 Windows x64 上准备 Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK、Python 3.10+、Node.js 22.22.1 和 npm。制作安装包需 NSIS 3（将 `makensis.exe` 加入 PATH）。首次构建会下载并校验固定版本的工作室源码与原生组件。
+在 Windows x64 上准备 Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK、Python 3.10+、Node.js 22.22.1 和 npm。原生视频渲染器还需要 LLVM 的 `libclang.dll`，可安装 LLVM 并配置 `LIBCLANG_PATH`，或执行 `python -m pip install --target target/studio-build/build-tools libclang==18.1.1`。制作安装包需 NSIS 3（将 `makensis.exe` 加入 PATH）。首次构建会下载并校验固定版本的工作室源码、FFmpeg 开发文件与原生组件；视频渲染器从定制后的 Rust 源码编译，开发文件不会打入安装包。
 
 ```powershell
 git clone https://github.com/GuoKe416/GK-Shot.git
@@ -164,7 +170,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 
 <a href="https://www.star-history.com/#GuoKe416/GK-Shot&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.3.0-20261223">
-    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.3.0-20261223" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;theme=dark&amp;v=0.3.1-20261224">
+    <img alt="GK-Shot 在 GitHub 上的累计 Star 数量随时间变化的曲线" src="https://api.star-history.com/svg?repos=GuoKe416/GK-Shot&amp;type=Date&amp;v=0.3.1-20261224" width="100%">
   </picture>
 </a>

@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(dead_code)]
 
+#[path="../shared-ui/video_prompt.rs"]
+mod video_prompt;
 mod app;
 mod capture;
 mod clipboard;
 mod config;
 mod editor;
 mod history;
+mod history_view;
 mod thumbnails;
 mod shell;
 mod http;
@@ -16,6 +19,7 @@ mod i18n;
 mod icon;
 mod input;
 mod longshot;
+mod viewport;
 mod main_window;
 mod ocr;
 mod overlay;
@@ -42,6 +46,9 @@ fn main() -> Result<(), cpui::Error> {
     capture::set_dpi_awareness();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a|a=="--gk-confirm-video-download") {
+        std::process::exit(if video_prompt::run(args.iter().any(|a|a=="--zh")) {0} else {2});
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("GK-Shot {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

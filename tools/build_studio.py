@@ -93,6 +93,9 @@ seven = tools / "node_modules/7zip-bin/win/x64/7za.exe"
 if not (installer/"resources/electron/native/bin/win32-x64/wgc-capture.exe").exists():
     run([seven,"x",base/"upstream-2.5.0.exe",f"-o{installer}","-y"])
 
+from build_studio_compositor import SDK_SHA, build_studio_compositor
+compositor = build_studio_compositor(root, source, fetch, run)
+
 # Route recordings through the host's private range reader, including legacy projects.
 media = source / "src/components/video-editor/projectPersistence.ts"
 text = media.read_text(encoding="utf-8")
@@ -162,8 +165,14 @@ for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"):
     shutil.copy2(installer / "resources" / name, resources / name)
 native = installer / "resources/electron/native/bin/win32-x64"
 shutil.copytree(native, resources / "electron/native/bin/win32-x64", dirs_exist_ok=True)
+shutil.copy2(compositor, resources / "electron/native/bin/win32-x64/compositor_view.node")
 manifest={"upstreamTag":tag,"upstreamCommit":commit,"installerSHA256":installer_sha,
           "sourceArchiveSHA256":source_digest,"nativeSHA256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in native.iterdir() if p.is_file()}}
+manifest["nativeSHA256"]["compositor_view.node"] = hashlib.sha256(compositor.read_bytes()).hexdigest()
+manifest["customCompositor"] = {
+    "camera": "centered-follow-v1", "ffmpegSdkSHA256": SDK_SHA,
+    "cursorSourceSHA256": hashlib.sha256((source / "crates/compositor/src/cursor.rs").read_bytes()).hexdigest(),
+}
 manifest.update(host="Rust/WebView2", nodeSHA256=node_digest)
 (output/"resources/GK-STUDIO-BUILD.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
 print("Built",output/"GK-Shot Studio.exe",flush=True)

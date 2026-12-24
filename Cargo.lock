@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "gk-media-runtime"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lzma-rust2",
  "serde",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "gk-shot"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ab_glyph",
  "arboard",
